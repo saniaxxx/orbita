@@ -22,10 +22,16 @@ Environment=CORE_TIMEOUT_SECS=45
 Environment=HOUSEHOLD=home
 Environment=OUTBOUND_BASE=http://127.0.0.1:8081
 Environment=QUASAR_API_URL=http://192.168.250.103:31121
+# Fast path for lights (D-27): home-MCP on orbita-hub. HOME_MCP_TOKEN lives in
+# the EnvironmentFile below. DEVICE_ROOMS=<duid>=<room> binds the station to a
+# room, so «включи свет» without a room resolves there; a station in another
+# room is configured with its own value.
+Environment=HOME_MCP_URL=http://192.168.250.103:8897/mcp
+Environment=HOME_DEVICES_TTL_SECS=60
 # The TypeScript quasar on the stand does not send metadata.internal.deviceId.
 Environment=DEFAULT_DUID=LG0000000000002793950000ab593116
-# OPENCLAW_TOKEN, OUTBOUND_KEY and optional TELEGRAM_CHAT_ID live here (0640),
-# not in the repository.
+# OPENCLAW_TOKEN, OUTBOUND_KEY, HOME_MCP_TOKEN and optional TELEGRAM_CHAT_ID
+# live here (0640), not in the repository.
 EnvironmentFile=/etc/orbita/station-adapter.env
 ExecStart=/usr/local/bin/orbita-station-adapter
 Restart=on-failure

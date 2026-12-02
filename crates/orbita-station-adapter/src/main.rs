@@ -12,13 +12,16 @@
 //!   (station push), optional `TELEGRAM_CHAT_ID`. Without `OUTBOUND_KEY`
 //!   scheduling is off and timers stay native.
 //! - `STREAM_REPLIES` — send the first sentence of a core reply early (D-19);
-//!   TS-quasar must run with `PROCESSOR_STREAMING=true`.
+//!   TS-quasar must run with `PROCESSOR_STREAMING=true`;
+//! - `HOME_MCP_URL` (e.g. `http://192.168.250.103:8897/mcp`), optional
+//!   `HOME_MCP_TOKEN` and `HOME_DEVICES_TTL_SECS` (default 60) — fast path for
+//!   lights (D-27). Without the URL every turn goes to the core.
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use orbita_station_adapter::{
-    AppState, Identity, OpenClawConfig, OpenClawCore, build_router,
+    AppState, HomeFastPath, Identity, McpHome, OpenClawConfig, OpenClawCore, build_router,
     schedule::{OpenClawCliScheduler, QuasarNotifier, Scheduler},
 };
 
@@ -81,8 +84,17 @@ async fn main() -> Result<()> {
     if let Some(url) = non_empty("QUASAR_API_URL") {
         state.notifier = Some(Arc::new(QuasarNotifier::new(url)?));
     }
+    if let Some(url) = non_empty("HOME_MCP_URL") {
+        let ttl: u64 =
+            orbita_core::env_parse("HOME_DEVICES_TTL_SECS", 60u64).map_err(anyhow::Error::msg)?;
+        state.home = Some(Arc::new(HomeFastPath::new(
+            Arc::new(McpHome::new(url, non_empty("HOME_MCP_TOKEN"))),
+            Duration::from_secs(ttl),
+        )));
+    }
     tracing::info!(
         scheduling = state.scheduler.is_some(),
+        home = state.home.is_some(),
         push = state.notifier.is_some(),
         telegram = state.telegram_chat.is_some(),
         stream = state.stream_replies,

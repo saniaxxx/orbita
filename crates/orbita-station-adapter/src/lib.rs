@@ -6,6 +6,7 @@
 //! [`server`]; the core sees contracts.
 
 pub mod core;
+pub mod home;
 pub mod schedule;
 pub mod server;
 pub mod sessions;
@@ -13,5 +14,6 @@ pub mod speech;
 pub mod station;
 
 pub use crate::core::{Core, CoreTurn, OpenClawConfig, OpenClawCore};
+pub use crate::home::{HomeCommands, HomeFastPath, HomeOutcome, HomePlan, McpHome};
 pub use server::{AppState, Identity, build_router, handle_turn};
 pub use station::{Directive, StationFunctions};

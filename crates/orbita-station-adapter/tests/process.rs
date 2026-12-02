@@ -11,7 +11,9 @@ use axum::{Json, Router, http::HeaderMap, routing::post};
 use futures_util::{SinkExt, StreamExt};
 use orbita_contracts::{DeviceAction, InboundEvent};
 use orbita_station_adapter::{
-    AppState, Core, CoreTurn, Identity, OpenClawConfig, OpenClawCore, build_router,
+    AppState, Core, CoreTurn, HomeFastPath, Identity, McpHome, OpenClawConfig, OpenClawCore,
+    build_router,
+    home::{HomeCommandResult, HomeCommands, HomeDevice},
     schedule::{Commitment, Delivery, Notifier, Scheduler},
     server::{EMPTY_REPLY, FALLBACK_REPLY},
 };
@@ -69,6 +71,49 @@ impl Notifier for FakeNotifier {
     }
 }
 
+#[derive(Default)]
+struct FakeHome {
+    devices: Vec<HomeDevice>,
+    calls: Mutex<Vec<(String, String, Value, String)>>,
+}
+
+#[async_trait]
+impl HomeCommands for FakeHome {
+    async fn devices(&self) -> Result<Vec<HomeDevice>> {
+        Ok(self.devices.clone())
+    }
+
+    async fn command(
+        &self,
+        device_id: &str,
+        capability: &str,
+        value: Value,
+        request_id: &str,
+    ) -> Result<HomeCommandResult> {
+        self.calls.lock().unwrap().push((
+            device_id.to_owned(),
+            capability.to_owned(),
+            value,
+            request_id.to_owned(),
+        ));
+        Ok(HomeCommandResult {
+            status: "executed".into(),
+            simulated: false,
+            reason: None,
+        })
+    }
+}
+
+fn light(id: &str, room: &str) -> HomeDevice {
+    HomeDevice {
+        id: id.into(),
+        room: room.into(),
+        kind: "light".into(),
+        state: json!({"on_off": false}),
+        writable: vec!["on_off".into()],
+    }
+}
+
 fn identity() -> Identity {
     Identity {
         rooms: vec![("duid-kids".into(), "детская".into())],
@@ -92,6 +137,10 @@ async fn serve(core: Arc<FakeCore>) -> String {
 }
 
 async fn process(url: &str, prepare: Option<Value>, text: &str) -> Value {
+    process_with(url, prepare, text, false).await
+}
+
+async fn process_with(url: &str, prepare: Option<Value>, text: &str, dry_run: bool) -> Value {
     let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     if let Some(functions) = prepare {
         let message = json!({"type": "prepare", "data": {"directiveFunctions": functions}});
@@ -103,6 +152,7 @@ async fn process(url: &str, prepare: Option<Value>, text: &str) -> Value {
     let message = json!({"type": "process", "data": {
         "metadata": {"internal": {"deviceId": "duid-kids"}},
         "text": text,
+        "dry_run": dry_run,
     }});
     socket
         .send(Message::Text(message.to_string().into()))
@@ -158,6 +208,129 @@ async fn intents_run_locally_without_the_core() {
         core.events.lock().unwrap().is_empty(),
         "core must not be called"
     );
+}
+
+async fn serve_home(core: Arc<FakeCore>, home: Arc<FakeHome>) -> String {
+    let mut state = AppState::new(core, identity(), "fake");
+    state.home = Some(Arc::new(HomeFastPath::new(home, Duration::from_secs(60))));
+    let addr = serve_state(state).await;
+    format!("ws://{addr}/process")
+}
+
+#[tokio::test]
+async fn home_intent_runs_through_home_mcp_without_the_core() {
+    let core = Arc::new(FakeCore::default());
+    let home = Arc::new(FakeHome {
+        devices: vec![light("light_kids", "детская")],
+        calls: Mutex::new(Vec::new()),
+    });
+    let url = serve_home(core.clone(), home.clone()).await;
+
+    let reply = process(&url, None, "включи свет в детской").await;
+    assert_eq!(reply["text"], "Включаю свет.");
+    assert!(reply["directives"].as_array().unwrap().is_empty());
+    assert!(
+        core.events.lock().unwrap().is_empty(),
+        "core must not be called"
+    );
+    let calls = home.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "light_kids");
+    assert_eq!(calls[0].1, "on_off");
+    assert_eq!(calls[0].2, json!(true));
+    assert!(!calls[0].3.is_empty(), "request_id is the idempotency key");
+}
+
+/// The whole fast path against the real home-MCP over streamable HTTP: intent
+/// → device catalogue → command, with no fake in between except the home
+/// backend itself.
+#[tokio::test]
+async fn home_intent_works_against_the_real_home_mcp() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            orbita_home_mcp::build_router(orbita_home_mcp::HomeServer::new(false)),
+        )
+        .await
+        .unwrap();
+    });
+
+    let core = Arc::new(FakeCore::default());
+    let mut state = AppState::new(core.clone(), identity(), "fake");
+    state.home = Some(Arc::new(HomeFastPath::new(
+        Arc::new(McpHome::new(format!("http://{addr}/mcp"), None)),
+        Duration::from_secs(60),
+    )));
+    let url = format!("ws://{}/process", serve_state(state).await);
+
+    let reply = process(&url, None, "включи свет в детской").await;
+    assert_eq!(reply["text"], "Включаю свет.");
+    assert!(core.events.lock().unwrap().is_empty());
+
+    // The state really changed in home-MCP, not just in the reply.
+    let client = orbita_mcp_client::McpClient::new(format!("http://{addr}/mcp"), None);
+    let device = client
+        .call("state", json!({"device_id": "light_kids"}))
+        .await
+        .unwrap();
+    assert_eq!(device["state"]["on_off"], true);
+}
+
+#[tokio::test]
+async fn home_intent_uses_the_room_of_the_station() {
+    let core = Arc::new(FakeCore::default());
+    let home = Arc::new(FakeHome {
+        devices: vec![light("light_kids", "детская")],
+        calls: Mutex::new(Vec::new()),
+    });
+    let url = serve_home(core, home.clone()).await;
+
+    let reply = process(&url, None, "выключи свет").await;
+    assert_eq!(reply["text"], "Выключаю свет.");
+    assert_eq!(home.calls.lock().unwrap()[0].2, json!(false));
+}
+
+#[tokio::test]
+async fn a_command_for_an_unknown_room_goes_to_the_core() {
+    let core = Arc::new(FakeCore::default());
+    let home = Arc::new(FakeHome {
+        devices: vec![light("light_hall", "гостиная")],
+        calls: Mutex::new(Vec::new()),
+    });
+    let url = serve_home(core.clone(), home.clone()).await;
+
+    process(&url, None, "включи свет").await;
+    assert_eq!(core.events.lock().unwrap().len(), 1);
+    assert!(home.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn dry_run_plans_and_does_nothing() {
+    let core = Arc::new(FakeCore::default());
+    let home = Arc::new(FakeHome {
+        devices: vec![light("light_kids", "детская")],
+        calls: Mutex::new(Vec::new()),
+    });
+    let url = serve_home(core.clone(), home.clone()).await;
+
+    let planned = process_with(&url, None, "включи свет в детской", true).await;
+    assert_eq!(planned["text"], "Проверка: включила бы свет.");
+    assert!(planned["directives"].as_array().unwrap().is_empty());
+    assert!(home.calls.lock().unwrap().is_empty());
+    assert!(core.events.lock().unwrap().is_empty());
+
+    let core_phrase = process_with(&url, None, "расскажи сказку", true).await;
+    assert_eq!(core_phrase["text"], "Проверка: фраза ушла бы в ядро.");
+    assert!(
+        core.events.lock().unwrap().is_empty(),
+        "a dry run must not call the core"
+    );
+
+    let timer = process_with(&url, None, "поставь таймер на 5 минут", true).await;
+    assert_eq!(timer["text"], "Проверка: поставила бы напоминание.");
+    assert!(timer["directives"].as_array().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -438,6 +611,7 @@ async fn openclaw_client_tools_round_trip() {
         &functions,
         "duid-1",
         "через пять минуток скажи достать пиццу",
+        false,
     );
     let started = chrono::Utc::now();
     let turn = core.turn(&event).await.unwrap();
@@ -696,6 +870,7 @@ async fn openclaw_streaming_parses_sse_with_client_tools() {
         &functions,
         "duid-1",
         "напомни про чай через минуту",
+        false,
     );
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let turn = core.turn_streaming(&event, tx).await.unwrap();

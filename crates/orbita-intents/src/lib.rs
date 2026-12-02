@@ -1,10 +1,13 @@
-//! Deterministic intents for the most common device commands (D-25).
+//! Deterministic intents for the most common device commands (D-25, D-27).
 //!
 //! Volume and timers are answered without the LLM: they are unambiguous and
-//! the device must react immediately. Anything else falls through to the core.
-//! The parsers are channel-independent; an adapter decides whether its device
-//! can execute the intent and how to express it.
+//! the device must react immediately. [`home`] does the same for lights — the
+//! adapter resolves the room and the device through home-MCP and never wakes
+//! the model. Anything else falls through to the core. The parsers are
+//! channel-independent; an adapter decides whether its device can execute the
+//! intent and how to express it.
 
+pub mod home;
 pub mod reminder;
 pub mod russian;
 

@@ -95,6 +95,10 @@ pub struct InboundEvent {
     /// Only the adapter may set this; it must not be the only shadow guard.
     #[serde(default)]
     pub shadow: bool,
+    /// Plan the turn without side effects (D-29): no MQTT, no scheduler,
+    /// no directives and no core call.
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,6 +355,7 @@ mod tests {
                 ..Default::default()
             },
             shadow: false,
+            dry_run: false,
         }
     }
 

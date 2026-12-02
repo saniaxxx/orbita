@@ -32,6 +32,7 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use crate::core::Core;
+use crate::home::{HomeFastPath, HomeOutcome};
 use crate::schedule::{Commitment, Notifier, Scheduler, choose_delivery, split_channel};
 use crate::sessions::StationSessions;
 use crate::speech;
@@ -77,6 +78,9 @@ pub struct AppState {
     pub stream_replies: bool,
     /// One core session per conversation, new after a pause.
     pub sessions: StationSessions,
+    /// Fast path for common home commands (D-27); `None` disables it and
+    /// every turn goes to the core.
+    pub home: Option<Arc<HomeFastPath>>,
 }
 
 impl AppState {
@@ -91,6 +95,7 @@ impl AppState {
             telegram_chat: None,
             stream_replies: false,
             sessions: StationSessions::default(),
+            home: None,
         }
     }
 }
@@ -202,6 +207,10 @@ struct ProcessData {
     metadata: Metadata,
     #[serde(default)]
     text: String,
+    /// Plan the turn without side effects (D-29); quasar does not send it,
+    /// tests, the simulator and the dashboard do.
+    #[serde(default)]
+    dry_run: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -257,7 +266,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
                 let duid = device_id(&data.metadata, state.identity.default_duid.as_deref());
                 let (early_tx, mut early_rx) = mpsc::unbounded_channel();
                 let early = state.stream_replies.then_some(early_tx);
-                let turn = handle_turn(&state, &functions, &duid, &data.text, early);
+                let turn = handle_turn(&state, &functions, &duid, &data.text, early, data.dry_run);
                 tokio::pin!(turn);
                 let mut early_open = true;
                 let result = loop {
@@ -310,15 +319,17 @@ pub async fn handle_turn(
     duid: &str,
     text: &str,
     early: Option<mpsc::UnboundedSender<String>>,
+    dry_run: bool,
 ) -> TurnResult {
     let session_key = state.sessions.begin(duid, chrono::Utc::now());
-    let result = turn_in_session(state, functions, duid, text, early, session_key).await;
+    let result = turn_in_session(state, functions, duid, text, early, session_key, dry_run).await;
     state
         .sessions
         .finish(duid, chrono::Utc::now(), &result.text);
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn turn_in_session(
     state: &AppState,
     functions: &StationFunctions,
@@ -326,9 +337,10 @@ async fn turn_in_session(
     text: &str,
     early: Option<mpsc::UnboundedSender<String>>,
     session_key: String,
+    dry_run: bool,
 ) -> TurnResult {
     let started = Instant::now();
-    let mut event = inbound_event(&state.identity, functions, duid, text);
+    let mut event = inbound_event(&state.identity, functions, duid, text, dry_run);
     event.session_key = session_key;
     if let Err(error) = event.validate() {
         warn!(%error, %duid, "invalid inbound event");
@@ -354,6 +366,13 @@ async fn turn_in_session(
         return result;
     }
 
+    // D-29: a dry run never reaches the core, the scheduler or a device.
+    if event.dry_run {
+        let result = dry_run_turn(state, &event).await;
+        log_turn(&event, &result, started);
+        return result;
+    }
+
     // Device settings (D-26): volume is the station's own business.
     if let Some(change) = orbita_intents::volume(&event.text) {
         let intent = orbita_intents::Intent::Volume(change);
@@ -372,6 +391,12 @@ async fn turn_in_session(
 
     // Time commitments (D-26): the core scheduler owns them.
     if let Some(result) = commitment_turn(state, functions, &event).await {
+        log_turn(&event, &result, started);
+        return result;
+    }
+
+    // Common home commands (D-27): resolve and execute without the model.
+    if let Some(result) = home_turn(state, &event, false).await {
         log_turn(&event, &result, started);
         return result;
     }
@@ -433,6 +458,89 @@ async fn turn_in_session(
     };
     log_turn(&event, &result, started);
     result
+}
+
+/// D-29: what would happen, with no side effects — no directives, no
+/// scheduler job, no MQTT command and no core call.
+async fn dry_run_turn(state: &AppState, event: &InboundEvent) -> TurnResult {
+    if let Some(result) = home_turn(state, event, true).await {
+        return result;
+    }
+    let text = if orbita_intents::volume(&event.text).is_some() {
+        "Проверка: изменила бы громкость."
+    } else if orbita_intents::reminder::parse(&event.text, chrono::Utc::now()).is_some()
+        || orbita_intents::timer(&event.text).is_some()
+    {
+        "Проверка: поставила бы напоминание."
+    } else {
+        "Проверка: фраза ушла бы в ядро."
+    };
+    TurnResult {
+        text: text.into(),
+        directives: Vec::new(),
+        route: "dry_run",
+        first_part_ms: None,
+        should_listen: false,
+    }
+}
+
+/// Light commands through home-MCP (D-27, D-28). `None` means the phrase is
+/// not an unambiguous home command; the caller continues to the core.
+async fn home_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Option<TurnResult> {
+    let home = state.home.as_ref()?;
+    if !orbita_intents::home::looks_like_light(&event.text) {
+        return None;
+    }
+    let (outcome, plan) = home
+        .run(
+            &event.text,
+            event.room.as_deref(),
+            &event.request_id,
+            dry_run,
+        )
+        .await?;
+    match outcome {
+        HomeOutcome::Done(text) => {
+            info!(
+                device = %plan.device_id,
+                room = plan.intent.room.as_deref().unwrap_or(""),
+                capability = plan.capability,
+                value = %plan.value,
+                "home intent"
+            );
+            Some(TurnResult {
+                text,
+                directives: Vec::new(),
+                route: "home_intent",
+                first_part_ms: None,
+                should_listen: false,
+            })
+        }
+        HomeOutcome::Planned(text) => {
+            info!(
+                device = %plan.device_id,
+                capability = plan.capability,
+                value = %plan.value,
+                "home intent dry run"
+            );
+            Some(TurnResult {
+                text,
+                directives: Vec::new(),
+                route: "home_dry_run",
+                first_part_ms: None,
+                should_listen: false,
+            })
+        }
+        HomeOutcome::Fallthrough(reason) => {
+            warn!(
+                device = %plan.device_id,
+                capability = plan.capability,
+                reason = reason.as_deref().unwrap_or(""),
+                "home intent refused; falling through to the core"
+            );
+            None
+        }
+    }
 }
 
 /// Run a streamed core turn, forwarding the first sentence to `early` while
@@ -574,6 +682,7 @@ fn log_turn(event: &InboundEvent, result: &TurnResult, started: Instant) {
         directives = result.directives.len(),
         first_part_ms = result.first_part_ms,
         should_listen = result.should_listen,
+        dry_run = event.dry_run,
         text = %event.text,
         reply = %result.text,
         "turn"
@@ -585,6 +694,7 @@ pub fn inbound_event(
     functions: &StationFunctions,
     duid: &str,
     text: &str,
+    dry_run: bool,
 ) -> InboundEvent {
     let turn_id = uuid::Uuid::new_v4().to_string();
     let room = identity
@@ -615,6 +725,7 @@ pub fn inbound_event(
         timezone: identity.timezone.clone(),
         capabilities: functions.capabilities(),
         shadow: false,
+        dry_run,
     }
 }
 
@@ -687,6 +798,7 @@ mod tests {
             &StationFunctions::default(),
             "duid-1",
             " привет ",
+            false,
         );
         event.validate().unwrap();
         assert_eq!(event.text, "привет");

@@ -48,6 +48,57 @@ llama — `/root/backup-llama-np-20261118/` на CT 100, конфиг OpenClaw �
 `openclaw.json.bak-slots-20261118`. Откат: `-np 1` + `contextWindow 32768`
 и рестарт llama.
 
+## 2a. Новый прод-стенд на PVE .10 (30.11–01.12.2026, L2/L3)
+
+Старый pve3 `.221` с RTX 5060 выведен; прод собран на `192.168.250.10`
+(PVE 9.1.2, i3-7350K, 15 GiB). GPU — Tesla P4 (8 GB, 75 Вт, пассивная),
+драйвер 580.126.09 только на хосте, ядро закреплено на `6.17.2-1-pve`
+(ветка 580 не собирается под 7.0). CUDA user space — внутри CT.
+
+| CT | Имя | IP | Ресурсы | Что |
+|---|---|---|---|---|
+| 106 | `orbita-ai` | `.102` | 3 / 8 GiB | llama.cpp + Qwen3.5-9B Q4_K_M (:8090), `qsg-asr` GigaAM (:8006), `orbita-tts` Vosk (:9170) |
+| 107 | `orbita-hub` | `.103` | 3 / 3 GiB | home-MCP :8897, TV :8898, search :8899, quasar :31120/:31121, dashboard :8901, SearXNG :8888, nginx TLS :443 |
+| 109 | `orbita-brain` | `.105` | 3 / 4 GiB | OpenClaw 2026.11.1 (:18789, агент `orbita`), station-adapter :8081 |
+
+- Модель лежит на хосте `/srv/models/qwen35/`, в CT — `/models` (ro).
+  Замер P4: декод 21,9–22,0 ток/с, prompt eval 92–150 ток/с, VRAM
+  5843 МиБ при `-c 32768 -np 2`, 60 °C и 33 Вт под нагрузкой.
+- ASR: GigaAM `v3_e2e_rnnt` на CUDA (torch 2.6 cu126, Pascal работает),
+  model load 15,6 с, порт 8006, `INPUT_GAIN=30`, energy gate 0.3/900.
+  С llama вместе 6429/7680 МиБ.
+- TTS: Vosk TTS ru 0.10 на ONNX Runtime CPU; первый синтез 1,5–1,7 с,
+  повтор из кэша мгновенно. CUDA-провайдер не включён: VRAM занята LLM+ASR.
+- hub: SearXNG с Bing (DuckDuckGo отдаёт 202), JSON API; quasar-server
+  собран pnpm (нативные @discordjs/opus/better-sqlite3 пересобраны);
+  nginx терминирует TLS по доменам из `deploy/proxy/domains/yandex.txt`
+  и проксирует в quasar.
+- adapter: «сделай громче» — 27 мс без LLM, директивы; «привет» через
+  OpenClaw отвечает, но первый ход после простоя ~31 с: prefill системного
+  промпта на P4 медленный (90–150 ток/с). Это ограничение карты.
+- OpenClaw: `tools.profile: minimal` не включает плагинные инструменты;
+  MCP разрешается через `tools.alsoAllow: ["bundle-mcp"]`. С ним агент
+  видит `home__*`/`tv__*`/`search__*` и отвечает по реальному состоянию
+  света. Цена: ход агента с инструментами 40–49 с на P4 (несколько
+  раундов tool calls, декод ~20 ток/с); первый ход после простоя дольше.
+  Домашние команды света идут мимо модели: `orbita-station-adapter`
+  разбирает «включи свет в детской» через `orbita-mcp-client` и home-MCP
+  за ~20 мс (`dry_run` проверен).
+- Найден и исправлен баг `orbita-mcp-client`: токен передавался как
+  `auth_header = "Bearer <token>"`, а rmcp/reqwest добавляет `Bearer `
+  сам — home-MCP отвечал 401, и fast path молча уходил в ядро.
+- Станция переехала на `.112` (Linux `yandex-station-lite`, ADB 5555).
+  Её бандл доверенных CA `/system/vendor/quasar/certs/ca-certificates.crt`
+  не содержал CA прокси (прошивка от 13.10 перезаписала), поэтому TLS
+  обрывался после handshake. CA добавлен через ADB, бэкап
+  `ca-certificates.crt.orbita-backup-20261201`, rootfs возвращён в ro,
+  `/etc/init.d/S99quasar` перезапущен. После этого станция подключилась:
+  `uni.ws` 101, `get_sync_info`/`device_list` 200.
+- Голос проверен (L4, 01.12): «Алиса, включи свет в гостиной» → ASR final
+  `Алиса, включи свет.`, адаптер `home_intent` за **62 мс** (устройство
+  `wb-mr6cv3_93_k2`, комната гостиная), ответ «Включаю свет.», синтез
+  0,8 с; от активации до синтеза ~2,4 с. LLM не вызывалась.
+
 ## 3. Что работает
 
 - **LLM**: локальный OpenAI-совместимый endpoint, `qwen3.5-9b-q4km`.
@@ -73,6 +124,17 @@ llama — `/root/backup-llama-np-20261118/` на CT 100, конфиг OpenClaw �
   `orbita-home-mcp`, MCP handshake по HTTP. Развёрнут на `orbita-hub`
   (L3, без станции): 20/20 устройств `available`, свет из OpenClaw — 3,7 с,
   `executed`; голосом со станции ещё нет. Сцены не настроены и не выдаются.
+- **Быстрый путь света (D-27…D-29, 22.11.2026, L2).** Адаптер разбирает
+  «включи/выключи свет [в комнате]», «ярче/темнее», «яркость N» без модели:
+  комната — из фразы или из `DEVICE_ROOMS`, устройство — одно в комнате по
+  `home_devices`, команда — `home_command` через `orbita-mcp-client`
+  (streamable HTTP, Bearer) с `request_id` хода. Неоднозначно, неизвестная
+  комната, MCP недоступен или команда отклонена — ход уходит в ядро.
+  `dry_run` в `/process` не отправляет команду и не зовёт ядро. Оффлайн:
+  6 тестов `orbita-intents::home`, 5 сценариев адаптера (включая `dry_run`),
+  клиент против fake home-MCP по HTTP. На стенде не развёрнуто: нужны
+  `HOME_MCP_URL`, `HOME_MCP_TOKEN`, а для «включи свет» без комнаты —
+  `DEVICE_ROOMS=<duid>=<комната>`.
 - **Поиск**: `orbita-mcp-search` + SearXNG.
 - **OpenClaw**: установлен в `orbita-brain`; gateway active на loopback,
   локальная модель `local/qwen3.5-9b-q4km`, context 16384 на слот.
