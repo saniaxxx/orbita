@@ -1,0 +1,160 @@
+//! Native Hermes voice bridge client.
+//!
+//! The bridge owns the long-lived Hermes gateway connection and exposes one
+//! streamed `POST /turn` per station turn. The adapter keeps the station
+//! protocol and sentence split here; no OpenAI-compatible endpoint is used.
+
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use async_trait::async_trait;
+use chrono::Utc;
+use orbita_contracts::{DeviceAction, InboundEvent, InputKind};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::core::{Core, CoreTurn, FIRST_PART_MIN_CHARS, voice_user_message};
+use crate::speech::FirstSentence;
+
+#[derive(Debug, Clone)]
+pub struct HermesConfig {
+    /// Voice bridge base, e.g. `http://192.168.250.106:8082`.
+    pub base_url: String,
+    pub timeout: Duration,
+}
+
+pub struct HermesCore {
+    config: HermesConfig,
+    http: reqwest::Client,
+}
+
+impl HermesCore {
+    pub fn new(config: HermesConfig) -> Result<Self> {
+        let http = reqwest::Client::builder()
+            .timeout(config.timeout)
+            .build()
+            .context("building the Hermes bridge HTTP client")?;
+        Ok(Self { config, http })
+    }
+
+    async fn run(
+        &self,
+        event: &InboundEvent,
+        first: Option<&mpsc::UnboundedSender<String>>,
+    ) -> Result<CoreTurn> {
+        let url = format!("{}/turn", self.config.base_url.trim_end_matches('/'));
+        let text = if event.input_kind == InputKind::Voice {
+            format!(
+                "Отвечай по-русски. {}",
+                voice_user_message(&event.text, Utc::now())
+            )
+        } else {
+            event.text.clone()
+        };
+        let mut response = self
+            .http
+            .post(&url)
+            .json(&json!({"text": text, "session_key": event.session_key}))
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            bail!("Hermes bridge returned {status}: {}", truncate(&body, 300));
+        }
+
+        let mut splitter = FirstSentence::new(FIRST_PART_MIN_CHARS);
+        let mut pending = Vec::new();
+        let mut spoken = String::new();
+        let mut final_text = None;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .context("reading the Hermes bridge stream")?
+        {
+            pending.extend_from_slice(&chunk);
+            while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<u8> = pending.drain(..=end).collect();
+                let line = String::from_utf8_lossy(&line);
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let event: Value = match serde_json::from_str(line) {
+                    Ok(event) => event,
+                    Err(error) => {
+                        tracing::warn!(%error, line = truncate(line, 200), "unparsable bridge line");
+                        continue;
+                    }
+                };
+                match event.get("type").and_then(Value::as_str) {
+                    Some("delta") => {
+                        let delta = event.get("text").and_then(Value::as_str).unwrap_or("");
+                        if delta.is_empty() {
+                            continue;
+                        }
+                        spoken.push_str(delta);
+                        if let Some(first) = first
+                            && let Some(sentence) = splitter.push(delta)
+                        {
+                            let _ = first.send(sentence);
+                        }
+                    }
+                    Some("done") => {
+                        final_text = event
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .filter(|text| !text.is_empty())
+                            .map(str::to_owned);
+                    }
+                    Some("error") => {
+                        let error = event
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Hermes bridge error");
+                        bail!("{}", truncate(error, 500));
+                    }
+                    Some("timing") => {
+                        tracing::debug!(
+                            seconds = event.get("seconds").and_then(|value| value.as_f64()),
+                            "Hermes bridge turn timing"
+                        );
+                    }
+                    other => tracing::debug!(?other, "ignoring bridge event"),
+                }
+            }
+        }
+
+        let text = final_text.unwrap_or(spoken);
+        if text.trim().is_empty() {
+            bail!("Hermes bridge returned an empty reply");
+        }
+        Ok(CoreTurn {
+            text: text.trim().to_owned(),
+            actions: Vec::<DeviceAction>::new(),
+        })
+    }
+}
+
+#[async_trait]
+impl Core for HermesCore {
+    async fn turn(&self, event: &InboundEvent) -> Result<CoreTurn> {
+        self.run(event, None).await
+    }
+
+    async fn turn_streaming(
+        &self,
+        event: &InboundEvent,
+        first: mpsc::UnboundedSender<String>,
+    ) -> Result<CoreTurn> {
+        self.run(event, Some(&first)).await
+    }
+}
+
+fn truncate(text: &str, limit: usize) -> String {
+    match text.char_indices().nth(limit) {
+        Some((index, _)) => format!("{}…", &text[..index]),
+        None => text.to_owned(),
+    }
+}

@@ -1,8 +1,11 @@
-//! `orbita-station-adapter`: quasar-compatible `/process` backed by OpenClaw.
+//! `orbita-station-adapter`: quasar-compatible `/process` backed by the agent
+//! core (native Hermes bridge or the legacy OpenClaw endpoint).
 //!
 //! Environment:
 //! - `HOST`/`PORT` — listen address (default `127.0.0.1:8081`);
-//! - `OPENCLAW_URL` — Gateway base (default `http://127.0.0.1:18789`);
+//! - `HERMES_URL` — native Hermes voice bridge base (e.g.
+//!   `http://192.168.250.106:8082`); when set, `OPENCLAW_*` is not used;
+//! - `OPENCLAW_URL` — legacy Gateway base (default `http://127.0.0.1:18789`);
 //! - `OPENCLAW_TOKEN` — Gateway bearer token (required);
 //! - `OPENCLAW_MODEL` — agent target (default `openclaw/default`);
 //! - `CORE_TIMEOUT_SECS` — per-request timeout (default 45);
@@ -21,7 +24,8 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use orbita_station_adapter::{
-    AppState, HomeFastPath, Identity, McpHome, OpenClawConfig, OpenClawCore, build_router,
+    AppState, Core, HermesConfig, HermesCore, HomeFastPath, Identity, McpHome, OpenClawConfig,
+    OpenClawCore, build_router,
     schedule::{OpenClawCliScheduler, QuasarNotifier, Scheduler},
 };
 
@@ -33,18 +37,6 @@ async fn main() -> Result<()> {
     let port: u16 = orbita_core::env_parse("PORT", 8081).map_err(anyhow::Error::msg)?;
     let timeout: u64 =
         orbita_core::env_parse("CORE_TIMEOUT_SECS", 45).map_err(anyhow::Error::msg)?;
-    let token = std::env::var("OPENCLAW_TOKEN")
-        .ok()
-        .filter(|token| !token.is_empty())
-        .context("OPENCLAW_TOKEN is required")?;
-    let config = OpenClawConfig {
-        base_url: orbita_core::env_or("OPENCLAW_URL", "http://127.0.0.1:18789"),
-        token,
-        model: orbita_core::env_or("OPENCLAW_MODEL", "openclaw/default"),
-        timeout: Duration::from_secs(timeout),
-        max_tool_rounds: 2,
-    };
-    let core_name = format!("openclaw {}", config.base_url);
     let identity = Identity {
         household: orbita_core::env_or("HOUSEHOLD", "home"),
         default_duid: std::env::var("DEFAULT_DUID")
@@ -67,11 +59,36 @@ async fn main() -> Result<()> {
             timeout: Duration::from_secs(20),
         }) as Arc<dyn Scheduler>
     });
-    let mut core = OpenClawCore::new(config)?;
-    if let Some(scheduler) = &scheduler {
-        core = core.with_scheduler(scheduler.clone(), telegram_chat.clone());
-    }
-    let mut state = AppState::new(Arc::new(core), identity, core_name);
+
+    // `HERMES_URL` selects the native Hermes gateway bridge. Otherwise the
+    // legacy OpenClaw OpenAI-compatible path stays available for comparison.
+    let hermes_url = non_empty("HERMES_URL");
+    let (core, core_name): (Arc<dyn Core>, String) = if let Some(url) = hermes_url {
+        let core = HermesCore::new(HermesConfig {
+            base_url: url.clone(),
+            timeout: Duration::from_secs(timeout),
+        })?;
+        (Arc::new(core), format!("hermes {url}"))
+    } else {
+        let token = std::env::var("OPENCLAW_TOKEN")
+            .ok()
+            .filter(|token| !token.is_empty())
+            .context("OPENCLAW_TOKEN is required unless HERMES_URL is set")?;
+        let config = OpenClawConfig {
+            base_url: orbita_core::env_or("OPENCLAW_URL", "http://127.0.0.1:18789"),
+            token,
+            model: orbita_core::env_or("OPENCLAW_MODEL", "openclaw/default"),
+            timeout: Duration::from_secs(timeout),
+            max_tool_rounds: 2,
+        };
+        let core_name = format!("openclaw {}", config.base_url);
+        let mut core = OpenClawCore::new(config)?;
+        if let Some(scheduler) = &scheduler {
+            core = core.with_scheduler(scheduler.clone(), telegram_chat.clone());
+        }
+        (Arc::new(core), core_name)
+    };
+    let mut state = AppState::new(core, identity, core_name);
     state.scheduler = scheduler;
     state.outbound_key = outbound_key;
     state.telegram_chat = telegram_chat;

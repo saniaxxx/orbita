@@ -1,0 +1,19 @@
+[Unit]
+Description=Hermes native voice bridge (gateway WebSocket JSON-RPC -> /turn)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+Environment=HOME=/root
+Environment=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 /opt/hermes-bridge/voice_bridge.py --host 0.0.0.0 --port 8082
+Restart=always
+RestartSec=3
+TimeoutStopSec=10
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
