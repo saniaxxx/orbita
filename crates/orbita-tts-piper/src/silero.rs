@@ -107,10 +107,20 @@ impl Silero {
             phrase_names.insert(word.clone(), group_names(pattern));
         }
 
+        let threads = std::env::var("TTS_THREADS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(2);
         let homosolver = Session::builder()?
+            .with_intra_threads(threads)?
+            .with_inter_threads(1)?
+            .with_config_entry("session.intra_op.allow_spinning", "0")?
             .commit_from_file(dir.join("homosolver.onnx"))
             .context("load homosolver.onnx")?;
         let accentor = Session::builder()?
+            .with_intra_threads(threads)?
+            .with_inter_threads(1)?
+            .with_config_entry("session.intra_op.allow_spinning", "0")?
             .commit_from_file(dir.join("accentor.onnx"))
             .context("load accentor.onnx")?;
 

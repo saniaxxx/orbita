@@ -3,6 +3,8 @@ Description=Rust Alisa TTS (Piper VITS, OpenAI HTTP :9172, CUDA)
 After=network-online.target
 Wants=network-online.target
 Conflicts=alisa-rs-cpu.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -10,11 +12,20 @@ User=root
 Group=root
 WorkingDirectory=/opt/alisa-rs/mvp
 Environment=HOME=/root
+Environment=TTS_THREADS=2
 ExecStart=/opt/alisa-rs/run-cuda.sh
+ExecStartPost=/bin/sh -c 'for i in $(seq 1 40); do /usr/bin/curl -fsS http://127.0.0.1:9172/health >/dev/null 2>&1 && exit 0; sleep 0.5; done; exit 1'
 Restart=on-failure
 RestartSec=5
+TimeoutStartSec=60
 TimeoutStopSec=10
 NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+MemoryMax=2G
 
 [Install]
 WantedBy=multi-user.target

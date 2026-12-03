@@ -7,6 +7,9 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use regex::Regex;
+use serde_json::Value;
+
+use crate::vse::VseYoficator;
 
 const VOWELS: &str = "аеёиоуыэюяАЕЁИОУЫЭЮЯ";
 
@@ -260,6 +263,12 @@ pub struct TextNormalizer {
     float: Regex,
     century: Regex,
     intro: Regex,
+    vse: VseYoficator,
+    yo_map: HashMap<String, String>,
+    stress_map: HashMap<String, String>,
+    capitalized_stress_map: HashMap<String, String>,
+    compound_prefixes: HashMap<String, String>,
+    cmu: HashMap<String, Vec<String>>,
 }
 
 impl TextNormalizer {
@@ -356,6 +365,69 @@ impl TextNormalizer {
             .collect();
 
         let abbr_list = "г|ул|обл|пер|пр|просп|наб|бул|стр|корп|кв|пос|сел|д|акад|проф|доц|канд|тов|гр|ген|лейт|кап|зам|зав|дир|ред|св|дж|см|ср|напр|вып|табл|рис|ил|цит|гл|ст|лат|изд|техн|им|руб|коп|мес|mr|mrs|ms|dr|prof|st|jr|inc";
+        let mut yo_map = HashMap::new();
+        if let Ok(text) = std::fs::read_to_string(dir.join("yo.txt")) {
+            for line in text.lines() {
+                let word = line.trim().to_lowercase();
+                if word.is_empty() {
+                    continue;
+                }
+                let without_yo = word.replace('ё', "е");
+                if without_yo != word {
+                    yo_map.insert(without_yo, word);
+                }
+            }
+        }
+        let mut stress_map = HashMap::new();
+        let mut capitalized_stress_map = HashMap::new();
+        if let Ok(text) = std::fs::read_to_string(dir.join("user.txt")) {
+            for line in text.lines() {
+                let line = line.split('#').next().unwrap_or("").trim();
+                if line.is_empty() || (!line.contains('+') && !line.to_lowercase().contains('ё')) {
+                    continue;
+                }
+                let clean = line.replace('+', "");
+                let Some(first) = clean.chars().next() else {
+                    continue;
+                };
+                let capitalized = first.is_uppercase();
+                let value = line.to_lowercase();
+                for key in [clean.to_lowercase(), clean.to_lowercase().replace('ё', "е")] {
+                    if capitalized {
+                        capitalized_stress_map.insert(key, value.clone());
+                    } else {
+                        stress_map.insert(key, value.clone());
+                    }
+                }
+            }
+        }
+        let mut compound_prefixes = HashMap::new();
+        for (from, to) in [
+            ("зелено", "зелёно"),
+            ("черно", "чёрно"),
+            ("темно", "тёмно"),
+            ("пестро", "пёстро"),
+            ("тяжело", "тяжёло"),
+            ("светло", "све́тло"),
+        ] {
+            compound_prefixes.insert(from.to_string(), to.to_string());
+        }
+        let mut cmu = HashMap::new();
+        if let Ok(text) = std::fs::read_to_string(dir.join("CMU_dict.json")) {
+            if let Ok(raw) = serde_json::from_str::<HashMap<String, Value>>(&text) {
+                for (word, value) in raw {
+                    if let Some(items) = value.as_array() {
+                        let list: Vec<String> = items
+                            .iter()
+                            .filter_map(|item| item.as_str().map(str::to_string))
+                            .collect();
+                        if !list.is_empty() {
+                            cmu.insert(word, list);
+                        }
+                    }
+                }
+            }
+        }
         Ok(Self {
             cardinal,
             ordinal,
@@ -382,6 +454,12 @@ impl TextNormalizer {
             )
             .unwrap(),
             intro: Regex::new(r#"^([—–«"\s-]*)([АО]),"#).unwrap(),
+            vse: VseYoficator::new(),
+            yo_map,
+            stress_map,
+            capitalized_stress_map,
+            compound_prefixes,
+            cmu,
         })
     }
 
@@ -393,8 +471,10 @@ impl TextNormalizer {
         text = self.expand_units(&text);
         text = self.latin_to_cyrillic(&text);
         text = self.process_abbreviations(&text);
+        text = self.vse.process(&text);
         text = self.process_adverbs(&text);
         text = self.process_plus_signs(&text);
+        text = self.apply_dictionaries(&text);
         text = self.process_centuries(&text);
         text = self.process_numeric_blocks(&text);
         text = self.process_introductory(&text);
@@ -436,7 +516,8 @@ impl TextNormalizer {
                         .collect::<Vec<_>>()
                         .join(" ")
                 } else {
-                    letters_to_cyrillic(&word)
+                    self.cmu_to_russian(&word)
+                        .unwrap_or_else(|| letters_to_cyrillic(&word))
                 }
             })
             .into_owned()
@@ -781,6 +862,94 @@ impl TextNormalizer {
             .unwrap_or_else(|| n.to_string())
     }
 
+    fn apply_dictionaries(&self, text: &str) -> String {
+        let re = Regex::new(r"\+?[а-яА-ЯёЁ]+(?:[-+][а-яА-ЯёЁ]+)*").unwrap();
+        re.replace_all(text, |caps: &regex::Captures| self.replace_word(&caps[0]))
+            .into_owned()
+    }
+
+    fn replace_word(&self, word: &str) -> String {
+        if word.contains('+') {
+            return word.to_string();
+        }
+        let low = word.to_lowercase();
+        let capitalized = word
+            .chars()
+            .next()
+            .map(|c| c.is_uppercase())
+            .unwrap_or(false);
+        if capitalized {
+            if let Some(value) = self.capitalized_stress_map.get(&low) {
+                return restore_case(word, value);
+            }
+        }
+        if let Some(value) = self.stress_map.get(&low) {
+            return restore_case(word, value);
+        }
+        if let Some(value) = self.yo_map.get(&low) {
+            return restore_case(word, value);
+        }
+        if word.contains('-') {
+            let parts: Vec<&str> = word.split('-').collect();
+            let mut out = Vec::with_capacity(parts.len());
+            let mut changed = false;
+            for (index, part) in parts.iter().enumerate() {
+                if part.is_empty() {
+                    out.push(String::new());
+                    continue;
+                }
+                let part_low = part.to_lowercase();
+                if index + 1 < parts.len() {
+                    if let Some(value) = self.compound_prefixes.get(&part_low) {
+                        out.push(restore_case(part, value));
+                        changed = true;
+                        continue;
+                    }
+                }
+                let part_cap = part
+                    .chars()
+                    .next()
+                    .map(|c| c.is_uppercase())
+                    .unwrap_or(false);
+                if part_cap {
+                    if let Some(value) = self.capitalized_stress_map.get(&part_low) {
+                        out.push(restore_case(part, value));
+                        changed = true;
+                        continue;
+                    }
+                }
+                if let Some(value) = self.stress_map.get(&part_low) {
+                    out.push(restore_case(part, value));
+                    changed = true;
+                    continue;
+                }
+                if let Some(value) = self.yo_map.get(&part_low) {
+                    out.push(restore_case(part, value));
+                    changed = true;
+                    continue;
+                }
+                out.push(part.to_string());
+            }
+            if changed {
+                return out.join("-");
+            }
+        }
+        word.to_string()
+    }
+
+    fn cmu_to_russian(&self, word: &str) -> Option<String> {
+        let key = word.to_lowercase().replace('\'', "");
+        let variants = self.cmu.get(&key)?;
+        let arpabet = variants.first()?;
+        let ipa = arpabet_to_ipa(arpabet);
+        let russian = ipa_to_russian(&ipa);
+        if russian.is_empty() {
+            None
+        } else {
+            Some(russian)
+        }
+    }
+
     fn process_introductory(&self, text: &str) -> String {
         if !text.contains(',') {
             return text.to_string();
@@ -791,6 +960,145 @@ impl TextNormalizer {
             })
             .into_owned()
     }
+}
+
+fn restore_case(original: &str, replacement: &str) -> String {
+    if original.chars().all(|c| !c.is_lowercase()) {
+        return replacement.to_uppercase();
+    }
+    if original
+        .chars()
+        .next()
+        .map(|c| c.is_uppercase())
+        .unwrap_or(false)
+    {
+        let mut chars = replacement.chars();
+        return match chars.next() {
+            Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+            None => String::new(),
+        };
+    }
+    replacement.to_string()
+}
+
+fn arpabet_to_ipa(arpabet: &str) -> String {
+    let mut out = String::new();
+    for token in arpabet.split_whitespace() {
+        let (base, stress) = match token.chars().last() {
+            Some('1') => (&token[..token.len() - 1], Some('ˈ')),
+            Some('2') => (&token[..token.len() - 1], Some('ˌ')),
+            Some(c) if c.is_ascii_digit() => (&token[..token.len() - 1], None),
+            _ => (token, None),
+        };
+        let ipa = match base {
+            "aa" => "ɑ",
+            "ae" => "æ",
+            "ah" => "ə",
+            "ao" => "ɔ",
+            "aw" => "aʊ",
+            "ay" => "aɪ",
+            "ch" => "ʧ",
+            "dh" => "ð",
+            "eh" => "ɛ",
+            "er" => "ər",
+            "ey" => "eɪ",
+            "hh" => "h",
+            "ih" => "ɪ",
+            "iy" => "i",
+            "jh" => "ʤ",
+            "ng" => "ŋ",
+            "ow" => "oʊ",
+            "oy" => "ɔɪ",
+            "sh" => "ʃ",
+            "th" => "θ",
+            "uh" => "ʊ",
+            "uw" => "u",
+            "zh" => "ʒ",
+            "y" => "j",
+            other => other,
+        };
+        if let Some(mark) = stress {
+            out.push(mark);
+        }
+        out.push_str(ipa);
+    }
+    out.replace("ˈər", "əˈr").replace("ˈie", "iˈe")
+}
+
+fn ipa_to_russian(ipa: &str) -> String {
+    const PAIRS: &[(&str, &str)] = &[
+        ("ər", "эр"),
+        ("ɚ", "эр"),
+        ("eɪ", "эй"),
+        ("aɪ", "ай"),
+        ("ɔɪ", "ой"),
+        ("aʊ", "ау"),
+        ("oʊ", "оу"),
+        ("ɪə", "иэ"),
+        ("eə", "еэ"),
+        ("ʊə", "уэ"),
+        ("tʃ", "ч"),
+        ("dʒ", "дж"),
+        ("ʧ", "ч"),
+        ("ʤ", "дж"),
+        ("ŋ", "нг"),
+        ("ˈ", ""),
+        ("ˌ", ""),
+        ("ː", ""),
+        ("p", "п"),
+        ("b", "б"),
+        ("t", "т"),
+        ("d", "д"),
+        ("k", "к"),
+        ("g", "г"),
+        ("m", "м"),
+        ("n", "н"),
+        ("f", "ф"),
+        ("v", "в"),
+        ("s", "с"),
+        ("z", "з"),
+        ("h", "х"),
+        ("l", "л"),
+        ("r", "р"),
+        ("w", "в"),
+        ("j", "й"),
+        ("ʃ", "ш"),
+        ("ʒ", "ж"),
+        ("θ", "с"),
+        ("ð", "з"),
+        ("i", "и"),
+        ("ɪ", "и"),
+        ("ɛ", "э"),
+        ("æ", "э"),
+        ("ɑ", "а"),
+        ("ɔ", "о"),
+        ("u", "у"),
+        ("ʊ", "у"),
+        ("ʌ", "а"),
+        ("ə", "э"),
+        ("e", "е"),
+        ("o", "о"),
+        ("a", "а"),
+    ];
+    let mut out = String::new();
+    let mut rest = ipa;
+    'outer: while !rest.is_empty() {
+        for (from, to) in PAIRS {
+            if rest.starts_with(from) {
+                out.push_str(to);
+                rest = &rest[from.len()..];
+                continue 'outer;
+            }
+        }
+        let mut chars = rest.chars();
+        if let Some(c) = chars.next() {
+            out.push(c);
+            rest = chars.as_str();
+        }
+    }
+    let out = out.replace("йй", "й");
+    let soft = Regex::new(r"([чшщждж])ь").unwrap();
+    soft.replace_all(&out, "$1").into_owned()
 }
 
 fn uppercase_first(value: &str) -> String {

@@ -6,7 +6,7 @@ use std::path::Path;
 
 use espeak_rs::text_to_phonemes;
 #[cfg(feature = "cuda")]
-use ort::ep::CUDA;
+use ort::ep::{ArenaExtendStrategy, CUDA};
 use ort::session::Session;
 use serde_json;
 
@@ -147,14 +147,34 @@ impl Piper {
         let config: ModelConfig = serde_json::from_reader(file).map_err(|e| {
             PiperError::FailedToLoadResource(format!("Failed to parse config: {}", e))
         })?;
-        let mut builder = Session::builder().map_err(|e| {
-            PiperError::FailedToLoadResource(format!("Failed to create session builder: {}", e))
-        })?;
+        let threads = std::env::var("TTS_THREADS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(2);
+        let mut builder = Session::builder()
+            .map_err(|e| {
+                PiperError::FailedToLoadResource(format!("Failed to create session builder: {}", e))
+            })?
+            .with_intra_threads(threads)
+            .map_err(|e| {
+                PiperError::FailedToLoadResource(format!("Failed to set intra threads: {}", e))
+            })?
+            .with_inter_threads(1)
+            .map_err(|e| {
+                PiperError::FailedToLoadResource(format!("Failed to set inter threads: {}", e))
+            })?
+            .with_config_entry("session.intra_op.allow_spinning", "0")
+            .map_err(|e| {
+                PiperError::FailedToLoadResource(format!("Failed to disable spinning: {}", e))
+            })?;
         let provider_name = if provider.eq_ignore_ascii_case("cuda") {
             #[cfg(feature = "cuda")]
             {
                 builder = builder
-                    .with_execution_providers([CUDA::default().build()])
+                    .with_execution_providers([CUDA::default()
+                        .with_memory_limit(512 * 1024 * 1024)
+                        .with_arena_extend_strategy(ArenaExtendStrategy::SameAsRequested)
+                        .build()])
                     .map_err(|e| {
                         PiperError::FailedToLoadResource(format!(
                             "Failed to enable CUDAExecutionProvider: {}",
@@ -215,7 +235,9 @@ impl Piper {
         } else {
             phonemize_text(text, &self.config.espeak.voice)?
         };
-        eprintln!("phonemes: {:?}", phonemes);
+        if std::env::var_os("PIPER_DEBUG").is_some() {
+            eprintln!("phonemes: {:?}", phonemes);
+        }
 
         let inf = &self.config.inference;
         let mut samples = infer(

@@ -10,6 +10,7 @@ use regex::Regex;
 mod server;
 mod silero;
 mod text;
+mod vse;
 use silero::Silero;
 use text::TextNormalizer;
 
