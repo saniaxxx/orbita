@@ -1,0 +1,20 @@
+[Unit]
+Description=Rust Alisa TTS (Piper VITS, OpenAI HTTP :9172, CUDA)
+After=network-online.target
+Wants=network-online.target
+Conflicts=alisa-rs-cpu.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/alisa-rs/mvp
+Environment=HOME=/root
+ExecStart=/opt/alisa-rs/run-cuda.sh
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

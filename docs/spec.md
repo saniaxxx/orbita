@@ -48,7 +48,9 @@ orbita — автономный домашний агент. Станция, Wyo
   усиленный тихий микрофон не должен превращать шум в «речь» (energy gate
   08.11.2026, `deploy/asr/qsg-orbita.patch`). Усиление применяется один раз:
   `INPUT_GAIN` в streaming path, `RECOGNIZE_GAIN=1` при распознавании.
-- **TTS** — Vosk TTS. Используется интерфейсами для озвучивания ответа.
+- **TTS** — Piper, голос `ru_RU-alisa-medium`, Rust-сервис `orbita-tts-piper`
+  на ONNX Runtime CPU. Отдаёт Ogg Opus 48 кГц для станции; используется
+  интерфейсами для озвучивания ответа.
 - Дополнительно: VAD, embeddings, поиск. Это инфраструктура, не агент.
 
 ### 2.2. LLM serving

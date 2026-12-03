@@ -4,6 +4,20 @@
 Целевая архитектура — `docs/spec.md`, план перехода — `docs/plan.md`.
 История и старые замеры — в git-истории.
 
+## Актуально на 03.12.2026
+
+- Прод — PVE `192.168.250.10`: CT106 `orbita-ai` `.102`, CT107 `orbita-hub`
+  `.103`, CT109 `orbita-brain` `.105`, CT110 `orbita-hermes` `.106`.
+- Голос: станция → quasar (`:31120`) → `orbita-station-adapter` (`:8081`) →
+  Hermes (`:8082`) → llama.cpp 64k (`:8090`) → TTS → Ogg Opus → станция.
+  OpenClaw удалён из CT109; его место занимает Hermes в CT110.
+- TTS: Rust-сервис `orbita-tts-piper`, голос `ru_RU-alisa-medium`, ONNX Runtime
+  CPU, `0.0.0.0:9172`, только Ogg Opus 48 кГц. Python-Alisa (`:9171`/`:10200`)
+  и `/opt/tts` удалены. Замер L2: тёплый синтез 0.10–0.11 с; станция после
+  переключения не перепроверялась.
+- GigaAM остаётся Python/torch (`qsg-asr`, `:8006`), quasar — TypeScript;
+  «весь код на Rust» не достигнут.
+
 ## 1. Куда идём
 
 Автономный домашний агент на сервере. Станция, Wyoming-спутник, Telegram,

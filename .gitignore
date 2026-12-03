@@ -12,3 +12,5 @@ deploy/env/*.local
 .env
 .env.*
 !.env.example
+
+vendor-gpl/

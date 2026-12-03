@@ -1,0 +1,28 @@
+orbita-tts-piper
+Copyright (C) 2026 the orbita project
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+It links the following third-party components:
+
+- espeak-ng (GPL-3.0-or-later), https://github.com/espeak-ng/espeak-ng
+  Pulled as a git submodule of piper-rs; not vendored into this repository.
+- piper-rs (MIT), https://github.com/thewh1teagle/piper-rs
+  Patched copies of src/lib.rs, src/model.rs and Cargo.toml are in
+  vendor/piper-rs/; see README.md.
+- silero-stress (MIT), https://github.com/snakers4/silero-stress
+  The ONNX export and JSON dictionaries under the data directory are derived
+  from silero-stress 1.5.
+- mitrokun/espeak-ng-data
+  https://github.com/mitrokun/espeak-ng-data, commit
+  ee2e19b3cd16cde72cab0e67b7c131adf74e05d5. The five espeak data files
+  (ru_dict, phontab, phondata, phonindex, phondata-manifest) are installed
+  outside this repository.
+- num2words 0.5.14 (LGPL-2.1)
+  The Russian numeral tables under the data directory were generated with
+  num2words; they are data, not linked code.
+- ru_RU-alisa-medium voice model
+  Trained by the project owner on the mitrokun espeak data; kept outside git.

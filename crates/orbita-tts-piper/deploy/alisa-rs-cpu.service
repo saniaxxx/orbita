@@ -1,0 +1,20 @@
+[Unit]
+Description=Rust Alisa TTS (Piper VITS, OpenAI HTTP :9172, CPU)
+After=network-online.target
+Wants=network-online.target
+Conflicts=alisa-rs.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/alisa-rs/mvp
+Environment=HOME=/root
+ExecStart=/opt/alisa-rs/run-cpu.sh
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

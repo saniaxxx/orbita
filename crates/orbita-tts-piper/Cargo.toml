@@ -1,0 +1,31 @@
+[workspace]
+
+[package]
+name = "orbita-tts-piper"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Rust Piper voice (Alisa) — Silero stress, mitrokun espeak data, VITS on ONNX Runtime"
+
+[[bin]]
+name = "orbita-tts-piper"
+path = "src/main.rs"
+
+[features]
+default = []
+# CUDA execution provider for VITS. Needs ONNX Runtime GPU 1.23.2 (CUDA 12)
+# loaded through ORT_DYLIB_PATH at runtime.
+cuda = ["ort/cuda", "ort/load-dynamic", "piper-rs/cuda"]
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+fancy-regex = "0.20"
+hound = "3"
+ort = "=2.0.0-rc.11"
+piper-rs = { path = "../../vendor-gpl/piper-rs" }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros"] }
+unicode_categories = "0.1"
