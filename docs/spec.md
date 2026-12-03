@@ -530,6 +530,24 @@ OpenClaw → orbita-home-mcp (orbita-hub) → MQTT Wiren Board → устрой�
   пишется рядом с home-MCP, проверки (связь, обслуживание, среда,
   автоматизации, тренды) — детерминированные. LLM может пересказать отчёт, но
   не решает, что считать аварией; автоматических переключений нет.
+- **D-31. STT: Rust-порт `orbita-asr` с GigaAM v4 (04.12.2026, Stage 2, L2/L3).**
+  Целевой кандидат — `v4_e2e_rnnt` int8 ONNX (onnx-asr export
+  `istupakov/gigaam-v4-onnx`, MIT, закреплённый commit) на ONNX Runtime CPU;
+  `max_tokens_per_step=10`, общий `v4_rnnt_encoder`, raw/e2e головы, v3 —
+  fallback-конфиг. В ветке `feat/asr-gigaam-v4` (коммит `6f5e8c7`) это
+  работает: 45 публичных фраз Golos, CPU 3 ядра, RTF 0.106 (p95 0.148),
+  RSS 406 МиБ, WER 7.69% e2e; Python onnx-asr на тех же файлах — RTF 0.140,
+  RSS 448 МиБ. Прод пока остаётся на Python `qsg-asr` (`:8006`), переключения
+  нет: TEN VAD в Rust не портирован, а energy VAD чувствителен к порогу.
+  L3-replay в `:8006` на тех же 45 фразах: qsg 38 final/7 no_final, WER
+  14.36% на общих 34; Rust energy VAD при пороге 0.001 — 34/11, при 0.0002 —
+  42/3, WER общих 8.29%. На паузах 0.5/0.7 с energy VAD не хуже qsg, на 0.9 с
+  при 0.001 теряет больше (8/10 коротких против 5/10), при 0.0002 — 6/10.
+  Вывод: energy VAD можно калибровать, но это не паритет с TEN VAD и не
+  свойство, переносимое на станцию без L4. Рекомендация — A) порт TEN VAD
+  (C API `ten_vad_create/process/destroy`, Apache-2.0 + условия Agora,
+  ~2–3 дня), либо B) energy VAD + калибровка на станции и L3/L4. CUDA и true
+  streaming в первый порт не входят; `ort` 2.0.0-rc.10 грузит opset 20/IR 10.
 
 ## 11. Не входит в эту спеку
 

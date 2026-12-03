@@ -107,3 +107,83 @@ the TTS level.
 
 Voice recordings under `/tmp/asr-audio` are private and are not copied into
 this repository. Test harness and calibration scripts live only on CT100.
+
+## Rust `orbita-asr` with GigaAM v4 (prepared 04.12.2026, not installed)
+
+Status: unit and cutover steps are prepared in the `feat/asr-gigaam-v4`
+branch, but **not installed**. Production remains on Python `qsg-asr`
+(`:8006`). Do not switch before the VAD gate: the Rust port has energy VAD
+only, while qsg uses TEN VAD + the energy gate. L3 replay showed that energy
+VAD is threshold-sensitive on pauses (see `docs/state.md` §4c); port TEN VAD
+or calibrate on station recordings and pass L4 first.
+
+### Model files (not committed)
+
+Pinned export: `istupakov/gigaam-v4-onnx`, commit
+`a1aca9f54f4e6bb5703836d8978548e2fdab1583`, MIT.
+
+```sh
+install -d /opt/orbita/models/gigaam-v4-onnx
+cd /opt/orbita/models/gigaam-v4-onnx
+base=https://huggingface.co/istupakov/gigaam-v4-onnx/resolve/a1aca9f54f4e6bb5703836d8978548e2fdab1583
+for f in config.json v4_rnnt_encoder.int8.onnx \
+         v4_rnnt_e2e_decoder.int8.onnx v4_rnnt_e2e_joint.int8.onnx \
+         v4_rnnt_e2e_vocab.txt; do
+  curl -fsSLO "$base/$f"
+done
+sha256sum -c <<'EOF'
+b59c9ed104261ee91ae634e545cded67dd351c9cb80613b54d1fcdd7965eb1a3  config.json
+3abfdcb3eb0d5577b217c3e5ccb7ce7a758aa3d44e8f4b5e3ebe27d03d39c157  v4_rnnt_encoder.int8.onnx
+2a99ad1b0628ed070c1abacfa96625580b9bdc53c698191a4946855e3c42bd5a  v4_rnnt_e2e_decoder.int8.onnx
+e1071b3d31206d9afcc4e9f9e13fea4f8e2fe3f32aaecce1195d1a886849372b  v4_rnnt_e2e_joint.int8.onnx
+4af4f59269ff664ea6a55838b12fa0cb5e07bd5e019202b4d38b3fbc9275e923  v4_rnnt_e2e_vocab.txt
+EOF
+```
+
+The export is MIT (`deploy/asr/LICENSE.istupakov-gigaam-v4-onnx`); GigaAM
+itself is MIT. The model weights are not part of this repository.
+
+### Build and test on a spare port
+
+```sh
+cargo build -p orbita-asr --release
+install -m 0755 target/release/orbita-asr /usr/local/bin/orbita-asr
+install -d /opt/orbita/asr
+```
+
+Test on `:8016` with the same environment as the unit but `PORT=8016`, and
+drive it with a WebSocket client (config `{"sample_rate":16000}`, PCM16
+frames). Compare transcripts, EOU and p95 with `qsg-asr`; keep the test
+instance off `:8006`.
+
+### Cutover (after the VAD gate and owner approval)
+
+```sh
+backup=/root/backup-qsg-before-orbita-asr-$(date +%Y%m%d-%H%M)
+install -d "$backup"
+systemctl cat qsg-asr > "$backup/qsg-asr.unit.txt"
+cp -a /etc/systemd/system/qsg-asr.service* "$backup/"
+cp -a /etc/systemd/system/qsg-asr.service.d "$backup/" 2>/dev/null || true
+systemctl disable --now qsg-asr
+install -m 0644 deploy/asr/orbita-asr.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now orbita-asr
+systemctl status orbita-asr --no-pager
+journalctl -u orbita-asr -n 30 --no-pager
+```
+
+Verify `uni.ws`/station voice and the `:8006` health/WS contract; watch
+`free -m` (Rust RSS ~0.45 GiB) and `nvidia-smi` (llama untouched).
+
+### Rollback
+
+```sh
+systemctl disable --now orbita-asr
+rm -f /etc/systemd/system/orbita-asr.service
+systemctl daemon-reload
+systemctl enable --now qsg-asr
+systemctl status qsg-asr --no-pager
+```
+
+Keep the backup directory until the new service has passed L4. `qsg-asr` was
+not restarted or modified during Stage 2; all Rust tests ran on `:8016`.

@@ -21,8 +21,10 @@
   и `/opt/tts` удалены. Замер L2: тёплый синтез 0.10–0.11 с; голосовой ход
   через новый мост 4.6–6.3 с на тёплом стеке, первый ход после простоя
   дольше. Живая станция после переключения не перепроверялась.
-- GigaAM остаётся Python/torch (`qsg-asr`, `:8006`), quasar — TypeScript;
-  «весь код на Rust» не достигнут.
+- GigaAM в проде остаётся Python/torch (`qsg-asr`, `:8006`), quasar —
+  TypeScript; «весь код на Rust» не достигнут. В ветке `feat/asr-gigaam-v4`
+  (не в `main`) `crates/orbita-asr` уже умеет v4 e2e int8 CPU/ORT; переключение
+  не сделано из-за VAD (TEN VAD не портирован), см. §4c.
 
 ## 1. Куда идём
 
@@ -342,6 +344,39 @@ llama — `/root/backup-llama-np-20261118/` на CT 100, конфиг OpenClaw �
   preflight `free -m` ≥ 2 ГБ, один экземпляр, проверка `nvidia-smi` и
   `systemctl is-active llama` после теста. Текущий `NRestarts=2` у llama —
   следствие этих падений.
+
+## 4c. Rust-порт GigaAM v4 (04.12.2026, L2/L3, ветка `feat/asr-gigaam-v4`)
+
+- Ветка `feat/asr-gigaam-v4`, коммит `6f5e8c7`; worktree
+  `/Volumes/DATA/projects/orbita-asr-v4`. В `main` не влита, в прод не
+  выкатывалась. Прод по-прежнему Python/torch `qsg-asr` (`:8006`).
+- `crates/orbita-asr` умеет `v4_rnnt` (raw) и `v4_e2e_rnnt` (e2e):
+  общий `v4_rnnt_encoder`, raw/e2e decoder/joint/vocab; `max_tokens_per_step`
+  из `config.json` (v4 = 10, v3 = 3); v3 — fallback-конфиг. Модель —
+  `istupakov/gigaam-v4-onnx` int8, MIT, commit
+  `a1aca9f54f4e6bb5703836d8978548e2fdab1583`; encoder 246.6 МБ, decoder/joint
+  2.85 МБ. Веса не коммитятся; SHA256 — в `deploy/asr/README.md`.
+- Замер L2 (45 публичных фраз Golos, CPU 3 ядра, ORT 1.23.2/`ort` rc.10,
+  int8): Rust v4 e2e — load 1.14 с, RTF 0.106, p95 0.148, RSS 406 МиБ,
+  WER 7.69%; Rust v3 e2e — RTF 0.139, WER 8.97%; Python v4 e2e — RTF 0.140,
+  RSS 448 МиБ, WER 7.69%. 44/45 текстов совпали с Python; расхождения —
+  одна заглавная буква и одно слово у v3. `cargo fmt/clippy/test` зелёные.
+- L3-replay в живой `qsg-asr` (`:8006`, без рестарта) и в тестовый Rust на
+  `:8016` на тех же 45 фразах: qsg — 38 final/7 no_final, WER 14.36% на общих
+  34; Rust energy VAD при пороге 0.001 — 34/11, WER 9.39%; при 0.0002 —
+  42/3, WER 8.29%. На вставленных паузах 0.5/0.7 с Rust не хуже (0.5 с:
+  WER 5.77 vs 13.46; 0.7 с: 13.46 vs 30.77 при 0.0002); на 0.9 с при 0.001
+  Rust обрезает больше (8/10 коротких против 5/10), при 0.0002 — 6/10.
+  Причина — порог energy VAD, а не модель; переносить порог на станцию без
+  калибровки нельзя.
+- TEN VAD не портирован: qsg использует C-библиотеку `ten_vad`
+  (`ten_vad_create/process/destroy`, hop 256), Apache-2.0 с условиями Agora.
+  Оценка порта — 2–3 дня (FFI + сегментация + фикстуры/L3). Рекомендация:
+  A) порт TEN VAD до переключения; B) energy VAD только с калибровкой на
+  станции и L3/L4. Решение о переключении и push — за владельцем.
+- Подготовлены, но не установлены: `deploy/asr/orbita-asr.service`,
+  `deploy/asr/README.md` (модели, бэкап, переключение, откат). `:8006`,
+  `qsg-asr` и llama не трогались; тестовый `:8016` остановлен.
 
 ## 5. Offline-заготовки
 
