@@ -1,7 +1,7 @@
 //! Rust port of the streaming GigaAM service.
 //!
 //! The VAD buffer, endpointing and WebSocket contract follow `qsg-asr`;
-//! recognition is GigaAM v3 on ONNX Runtime (`gigaam` feature). TEN VAD is
+//! recognition is GigaAM v3/v4 on ONNX Runtime (`gigaam` feature). TEN VAD is
 //! not ported yet: `VAD=energy` is the only detector.
 
 pub mod config;

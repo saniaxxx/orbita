@@ -66,6 +66,7 @@ fn load_gigaam() -> Result<Arc<dyn Recognizer>> {
         quantization = ?gigaam.quantization,
         providers = ?recognizer.providers(),
         threads = gigaam.threads,
+        max_tokens_per_step = gigaam.max_tokens_per_step,
         loaded_ms,
         warm_ms = started.elapsed().as_millis() - loaded_ms,
         "gigaam ready"

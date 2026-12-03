@@ -5,10 +5,6 @@
 //! non-blank token; CTC takes the per-frame argmax and collapses repeats and
 //! blanks.
 
-use std::sync::OnceLock;
-
-use regex::{Captures, Regex};
-
 pub const BLANK_TOKEN: &str = "<blk>";
 const WORD_SEPARATOR: char = '\u{2581}';
 
@@ -70,29 +66,15 @@ impl Vocab {
         self.blank
     }
 
-    /// Join token pieces and normalise spaces like onnx-asr
-    /// (`\A\s|\s\B|(\s)\b`): drop the leading space and spaces before
-    /// punctuation, keep one space before a word.
+    /// Join token pieces exactly like onnx-asr: `"".join(tokens).lstrip(" ")`.
     pub fn decode(&self, ids: &[usize]) -> String {
-        let joined: String = ids
-            .iter()
+        ids.iter()
             .filter_map(|id| self.tokens.get(*id))
             .map(String::as_str)
-            .collect();
-        space_pattern()
-            .replace_all(
-                &joined,
-                |captures: &Captures<'_>| {
-                    if captures.get(1).is_some() { " " } else { "" }
-                },
-            )
-            .into_owned()
+            .collect::<String>()
+            .trim_start_matches(' ')
+            .to_owned()
     }
-}
-
-fn space_pattern() -> &'static Regex {
-    static PATTERN: OnceLock<Regex> = OnceLock::new();
-    PATTERN.get_or_init(|| Regex::new(r"\A\s|\s\B|(\s)\b").expect("valid regex"))
 }
 
 /// Index of the largest value; the first one on ties, like `numpy.argmax`.

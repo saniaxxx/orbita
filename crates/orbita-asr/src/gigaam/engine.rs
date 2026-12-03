@@ -1,8 +1,10 @@
-//! GigaAM v3 on ONNX Runtime.
+//! GigaAM v3/v4 on ONNX Runtime.
 //!
-//! Model files are the onnx-asr exports (`istupakov/gigaam-v3-onnx`, MIT):
-//! `<model>_encoder[.int8].onnx`, `<model>_decoder…`, `<model>_joint…` and
-//! `<model>_vocab.txt` for RNN-T, `<model>[.int8].onnx` for CTC. They are not
+//! Model files are the onnx-asr exports (`istupakov/gigaam-v3-onnx` and
+//! `istupakov/gigaam-v4-onnx`, MIT): `<model>_encoder[.int8].onnx`,
+//! `<model>_decoder…`, `<model>_joint…` and `<model>_vocab.txt` for RNN-T,
+//! `<model>[.int8].onnx` for v3 CTC. v4 raw and e2e share `v4_rnnt_encoder`
+//! and differ in the decoder, joint and vocab (`v4_rnnt_e2e_*`). They are not
 //! part of the repository; `GIGAAM_MODEL_DIR` points at them.
 
 use std::path::{Path, PathBuf};
@@ -19,17 +21,17 @@ use super::{
     features::{LogMel, N_MELS},
 };
 
-/// Prediction-network width of GigaAM v3 RNN-T heads.
+/// Prediction-network width of GigaAM v3/v4 RNN-T heads.
 const PRED_HIDDEN: usize = 320;
 /// Encoder time reduction (`subsampling_factor` in the model config).
 const SUBSAMPLING: usize = 4;
-const MAX_TOKENS_PER_STEP: usize = 3;
 
 pub struct GigaamEngine {
     features: LogMel,
     vocab: Vocab,
     head: HeadSessions,
     providers: Vec<String>,
+    max_tokens_per_step: usize,
 }
 
 enum HeadSessions {
@@ -51,7 +53,7 @@ impl GigaamEngine {
     pub fn load(config: &GigaamConfig) -> Result<Self, String> {
         let dir = Path::new(&config.model_dir);
         let suffix = config.quantization.file_suffix();
-        let vocab_path = vocab_path(dir, &config.model)?;
+        let vocab_path = vocab_path(dir, &config.vocab_file())?;
         let vocab = Vocab::parse(
             &std::fs::read_to_string(&vocab_path)
                 .map_err(|error| format!("reading {}: {error}", vocab_path.display()))?,
@@ -73,10 +75,10 @@ impl GigaamEngine {
 
         let head = match config.head() {
             Head::Rnnt => HeadSessions::Rnnt {
-                encoder: open(format!("{}_encoder{suffix}.onnx", config.model))?,
+                encoder: open(config.encoder_file(suffix))?,
                 prediction: RnntPrediction {
-                    decoder: open(format!("{}_decoder{suffix}.onnx", config.model))?,
-                    joint: open(format!("{}_joint{suffix}.onnx", config.model))?,
+                    decoder: open(config.decoder_file(suffix))?,
+                    joint: open(config.joint_file(suffix))?,
                 },
             },
             Head::Ctc => HeadSessions::Ctc {
@@ -89,6 +91,7 @@ impl GigaamEngine {
             vocab,
             head,
             providers: config.provider_names(),
+            max_tokens_per_step: config.max_tokens_per_step,
         })
     }
 
@@ -133,7 +136,7 @@ impl GigaamEngine {
                     frames,
                     |t| &transposed[t * hidden..(t + 1) * hidden],
                     self.vocab.blank(),
-                    MAX_TOKENS_PER_STEP,
+                    self.max_tokens_per_step,
                 )?
             }
             HeadSessions::Ctc { model } => {
@@ -225,12 +228,9 @@ fn ort_error(error: ort::Error) -> String {
     error.to_string()
 }
 
-fn vocab_path(dir: &Path, model: &str) -> Result<PathBuf, String> {
+fn vocab_path(dir: &Path, vocab_file: &str) -> Result<PathBuf, String> {
     // e2e models ship their own vocab; plain v3 heads share v3_vocab.txt.
-    let candidates = [
-        dir.join(format!("{model}_vocab.txt")),
-        dir.join("v3_vocab.txt"),
-    ];
+    let candidates = [dir.join(vocab_file), dir.join("v3_vocab.txt")];
     candidates
         .iter()
         .find(|path| path.is_file())

@@ -32,7 +32,7 @@ MCP-инструменты. Дом подключается через Wiren Boa
 | `orbita-processor` | «мозг»: LLM, JSON-ответы, функции, MCP |
 | `orbita-mcp-search` | MCP-мост к SearXNG |
 | `orbita-tts` | синтез: Vosk TTS ru 0.10 на `ort`, в проде на 9170 (CT 100) |
-| `orbita-asr` | потоковое распознавание (VAD/WS; GigaAM v3 на `ort`, CPU и CUDA проверены) |
+| `orbita-asr` | потоковое распознавание (VAD/WS; GigaAM v3/v4 RNN-T на `ort`, CPU-путь; CUDA-фича) |
 | `orbita-station-sim` | симулятор станции: текст, голос, replay |
 | `orbita-dashboard` | веб-панель пайплайна и метрик |
 | `orbita-cli` | прогрев процессора и замер задержек |
