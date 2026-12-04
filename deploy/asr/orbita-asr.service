@@ -14,9 +14,10 @@ Environment=HOST=0.0.0.0
 Environment=PORT=8006
 Environment=ENGINE=gigaam
 Environment=VAD=ten
-# Same native library the live qsg-asr uses; libc++1 must be installed.
-# The file is not vendored in this repository.
-Environment=TEN_VAD_LIB=/opt/qsg/venv/lib/python3.13/site-packages/ten_vad/lib/Linux/x64/libten_vad.so
+# Pinned copy installed by install-ten-vad.sh; byte-identical to qsg's
+# library. libc++1 must be installed. The .so is not vendored in git.
+Environment=TEN_VAD_LIB=/opt/orbita/lib/libten_vad.so
+Environment=LD_LIBRARY_PATH=/opt/orbita/lib
 Environment=GIGAAM_MODEL=v4_e2e_rnnt
 Environment=GIGAAM_QUANTIZATION=int8
 Environment=GIGAAM_DEVICE=cpu

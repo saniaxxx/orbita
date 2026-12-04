@@ -1,0 +1,46 @@
+[Unit]
+Description=orbita-asr: Rust GigaAM v4 streaming ASR (:8006)
+After=network-online.target
+Wants=network-online.target
+# PREPARED, NOT INSTALLED. TEN VAD + energy gate are ported and have passed
+# L2/L3 replay (see deploy/asr/README.md); enabling on :8006 is still the
+# owner's decision, and a live station (L4) check is outstanding.
+Conflicts=qsg-asr.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/orbita/asr
+Environment=HOST=0.0.0.0
+Environment=PORT=8006
+Environment=ENGINE=gigaam
+Environment=VAD=ten
+# Pinned copy installed by install-ten-vad.sh; byte-identical to qsg's
+# library. libc++1 must be installed. The .so is not vendored in git.
+Environment=TEN_VAD_LIB=/opt/orbita/lib/libten_vad.so
+Environment=LD_LIBRARY_PATH=/opt/orbita/lib
+Environment=GIGAAM_MODEL=v4_e2e_rnnt
+Environment=GIGAAM_QUANTIZATION=int8
+Environment=GIGAAM_DEVICE=cpu
+Environment=GIGAAM_MODEL_DIR=/opt/orbita/models/gigaam-v4-onnx
+Environment=ASR_THREADS=3
+# Gain once in the streaming path (before VAD), like qsg; no second gain.
+Environment=INPUT_GAIN=30
+Environment=RECOGNIZE_GAIN=1
+# Match qsg-asr: TEN VAD threshold, EOU/min speech, and the energy gate.
+Environment=VAD_THRESHOLD=0.3
+Environment=VAD_ENERGY_GATE_RATIO=0.3
+Environment=VAD_ENERGY_GATE_MAX_RMS=900
+Environment=VAD_MIN_SILENCE_DURATION=0.6
+Environment=VAD_MIN_SPEECH_DURATION=1.5
+Environment=VAD_MAX_SPEECH_DURATION=8
+Environment=ASR_STREAM_PARTIAL_RESULTS=true
+Environment=ASR_STREAM_PARTIAL_INTERVAL_MS=1000
+Environment=ASR_STREAM_MIN_PARTIAL_AUDIO_MS=1800
+Environment=RUST_LOG=info
+ExecStart=/usr/local/bin/orbita-asr
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

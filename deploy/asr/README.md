@@ -118,12 +118,14 @@ Python by a fixture. L2/L3 replay matched qsg's VAD segment-for-segment; a
 live station (L4) check is still outstanding, so switching `:8006` is the
 owner's decision.
 
-TEN VAD is **not vendored**. Use the same shared object as qsg
-(`/opt/qsg/venv/lib/python3.13/site-packages/ten_vad/lib/Linux/x64/libten_vad.so`,
-`ten_vad` 1.0.6.10 / native 2.1.0, Apache-2.0 with additional conditions) and
-install `libc++1` on Linux. Set `TEN_VAD_LIB` to that path. `VAD=energy`
-remains an explicit fallback with a startup warning; it is threshold-sensitive
-on pauses (see `docs/state.md` §4c).
+TEN VAD is **not vendored**. Install the pinned copy with
+`install-ten-vad.sh`; it lands at `/opt/orbita/lib/libten_vad.so` and is
+byte-identical to qsg's library (`ten_vad` 1.0.6.10 / native 2.1.0, SHA256
+`5abfe6bf…`, Apache-2.0 with additional conditions). Install `libc++1` on
+Linux. The unit sets `TEN_VAD_LIB` to that path; qsg's copy remains a
+fallback discovery path. `VAD=energy` remains an explicit fallback with a
+startup warning; it is threshold-sensitive on pauses (see `docs/state.md`
+§4c).
 
 ### VAD parity (L2/L3, 04.12.2026)
 

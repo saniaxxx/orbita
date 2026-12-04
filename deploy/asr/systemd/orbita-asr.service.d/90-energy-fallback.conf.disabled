@@ -1,0 +1,21 @@
+[Service]
+# EMERGENCY RUST-ONLY FALLBACK, not the normal rollback path.
+#
+# Normal rollback is rollback.sh: stop orbita-asr, restore/enable qsg-asr.
+# Use this drop-in only when qsg-asr cannot be started and the Rust service
+# must stay on :8006 without TEN VAD. It overrides 10-ten-vad.conf because
+# systemd applies drop-ins in lexicographic order.
+#
+#   install -m 0644 90-energy-fallback.conf.disabled \
+#     /etc/systemd/system/orbita-asr.service.d/90-energy-fallback.conf
+#   systemctl daemon-reload && systemctl restart orbita-asr
+#
+# The threshold below is the L3-tested energy value (WER 8.29% on 34 common
+# Golos phrases, 42 final/3 no_final), still not validated on the station
+# microphone. Remove the .conf and restart to return to TEN VAD.
+Environment=VAD=energy
+Environment=VAD_THRESHOLD=0.0002
+# Disable the gate so this matches the L3-tested energy-only baseline.
+Environment=VAD_ENERGY_GATE_RATIO=0
+# Assert TEN is off even if a stale ten drop-in is present.
+Environment=TEN_VAD_LIB=
