@@ -530,15 +530,15 @@ OpenClaw → orbita-home-mcp (orbita-hub) → MQTT Wiren Board → устрой�
   пишется рядом с home-MCP, проверки (связь, обслуживание, среда,
   автоматизации, тренды) — детерминированные. LLM может пересказать отчёт, но
   не решает, что считать аварией; автоматических переключений нет.
-- **D-31. STT: Rust-порт `orbita-asr` с GigaAM v4 (04.12.2026, Stage 2, L2/L3).**
-  Целевой кандидат — `v4_e2e_rnnt` int8 ONNX (onnx-asr export
-  `istupakov/gigaam-v4-onnx`, MIT, закреплённый commit) на ONNX Runtime CPU;
-  `max_tokens_per_step=10`, общий `v4_rnnt_encoder`, raw/e2e головы, v3 —
-  fallback-конфиг. В ветке `feat/asr-gigaam-v4` (коммит `6f5e8c7`) это
-  работает: 45 публичных фраз Golos, CPU 3 ядра, RTF 0.106 (p95 0.148),
-  RSS 406 МиБ, WER 7.69% e2e; Python onnx-asr на тех же файлах — RTF 0.140,
-  RSS 448 МиБ. Прод пока остаётся на Python `qsg-asr` (`:8006`); переключения
-  нет. TEN VAD портирован (04.12.2026): `VAD=ten` грузит `libten_vad.so`
+- **D-31. STT: Rust-порт `orbita-asr` с GigaAM v4 (04.12.2026, L4, production).**
+  `v4_e2e_rnnt` int8 ONNX (onnx-asr export `istupakov/gigaam-v4-onnx`, MIT,
+  закреплённый commit) на ONNX Runtime CPU; `max_tokens_per_step=10`, общий
+  `v4_rnnt_encoder`, raw/e2e головы, v3 — fallback-конфиг. 45 публичных фраз
+  Golos, CPU 3 ядра: RTF 0.106 (p95 0.148), RSS 406 МиБ, WER 7.69% e2e;
+  Python onnx-asr — RTF 0.140, RSS 448 МиБ. Прод переключён на Rust
+  `orbita-asr` (`:8006`) 04.12.2026; Python `qsg-asr` остановлен и disabled,
+  backup/откат сохранены. L4 на живой станции пройден. TEN VAD портирован:
+  `VAD=ten` грузит `libten_vad.so`
   через `libloading`, путь — `TEN_VAD_LIB`; реализованы energy gate
   0.3/900, min speech/silence, EOU 0.6/1.5, `INPUT_GAIN` один раз до VAD,
   `RECOGNIZE_GAIN=1`; `VAD=energy` — явный fallback с предупреждением.

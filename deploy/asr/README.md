@@ -108,15 +108,15 @@ the TTS level.
 Voice recordings under `/tmp/asr-audio` are private and are not copied into
 this repository. Test harness and calibration scripts live only on CT100.
 
-## Rust `orbita-asr` with GigaAM v4 (prepared 04.12.2026, not installed)
+## Rust `orbita-asr` with GigaAM v4 (installed 04.12.2026, L4)
 
-Status: unit and cutover steps are prepared in the `feat/asr-gigaam-v4`
-branch, but **not installed**. Production remains on Python `qsg-asr`
-(`:8006`). TEN VAD and qsg's energy gate are now ported: `VAD=ten` loads
-`libten_vad.so` at run time via `libloading`, and the segmenter is locked to
-Python by a fixture. L2/L3 replay matched qsg's VAD segment-for-segment; a
-live station (L4) check is still outstanding, so switching `:8006` is the
-owner's decision.
+Status: the branch is merged into `main`; the unit is installed and enabled
+on :8006. Production runs Rust `orbita-asr` on CPU with GigaAM-v4 e2e int8
+and TEN VAD. Python `qsg-asr` is stopped and disabled; its unit and drop-ins
+are kept for rollback. TEN VAD and qsg's energy gate are ported: `VAD=ten`
+loads `libten_vad.so` at run time via `libloading`, and the segmenter is
+locked to Python by a fixture. L2/L3 replay matched qsg's VAD
+segment-for-segment; L4 on the live station passed on 04.12.2026.
 
 TEN VAD is **not vendored**. Install the pinned copy with
 `install-ten-vad.sh`; it lands at `/opt/orbita/lib/libten_vad.so` and is
@@ -145,7 +145,8 @@ startup warning; it is threshold-sensitive on pauses (see `docs/state.md`
   `INPUT_GAIN=30`): 45 Golos gave 38 final/7 no_final on both; 30 pause files
   gave 30/30 final and the same short/full classification on 30/30. Text
   differences are the v3 (Python) versus v4 e2e (Rust) models, not VAD.
-- L4 on the real station and the production cutover are still outstanding.
+- L4 on the real station passed; the production cutover is done and
+  rollback remains available.
 
 ### Model files (not committed)
 

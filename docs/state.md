@@ -21,10 +21,10 @@
   и `/opt/tts` удалены. Замер L2: тёплый синтез 0.10–0.11 с; голосовой ход
   через новый мост 4.6–6.3 с на тёплом стеке, первый ход после простоя
   дольше. Живая станция после переключения не перепроверялась.
-- GigaAM в проде остаётся Python/torch (`qsg-asr`, `:8006`), quasar —
-  TypeScript; «весь код на Rust» не достигнут. В ветке `feat/asr-gigaam-v4`
-  (не в `main`) `crates/orbita-asr` уже умеет v4 e2e int8 CPU/ORT; переключение
-  не сделано из-за VAD (TEN VAD не портирован), см. §4c.
+- STT: Rust `orbita-asr` (`:8006`), GigaAM-v4 e2e int8 + TEN VAD, CPU/ORT;
+  Python `qsg-asr` остановлен и disabled. L4 на живой станции пройден
+  04.12.2026; backup и откат — см. §4c. quasar остаётся TypeScript, Hermes —
+  Python, поэтому «весь код на Rust» пока не достигнут.
 
 ## 1. Куда идём
 
@@ -79,18 +79,18 @@ llama — `/root/backup-llama-np-20261118/` на CT 100, конфиг OpenClaw �
 
 | CT | Имя | IP | Ресурсы | Что |
 |---|---|---|---|---|
-| 106 | `orbita-ai` | `.102` | 3 / 8 GiB | llama.cpp + Qwen3.5-9B Q4_K_M (:8090), `qsg-asr` GigaAM (:8006), `orbita-tts` Vosk (:9170) |
+| 106 | `orbita-ai` | `.102` | 3 / 8 GiB | llama.cpp + Qwen3.5-9B Q4_K_M (:8090), `orbita-asr` GigaAM-v4 (:8006, CPU), `alisa-rs-cpu` TTS (:9172, CPU) |
 | 107 | `orbita-hub` | `.103` | 3 / 3 GiB | home-MCP :8897, TV :8898, search :8899, quasar :31120/:31121, dashboard :8901, SearXNG :8888, nginx TLS :443 |
 | 109 | `orbita-brain` | `.105` | 3 / 4 GiB | OpenClaw 2026.11.1 (:18789, агент `orbita`), station-adapter :8081 |
 
 - Модель лежит на хосте `/srv/models/qwen35/`, в CT — `/models` (ro).
   Замер P4: декод 21,9–22,0 ток/с, prompt eval 92–150 ток/с, VRAM
   5843 МиБ при `-c 32768 -np 2`, 60 °C и 33 Вт под нагрузкой.
-- ASR: GigaAM `v3_e2e_rnnt` на CUDA (torch 2.6 cu126, Pascal работает),
-  model load 15,6 с, порт 8006, `INPUT_GAIN=30`, energy gate 0.3/900.
-  С llama вместе 6429/7680 МиБ.
-- TTS: Vosk TTS ru 0.10 на ONNX Runtime CPU; первый синтез 1,5–1,7 с,
-  повтор из кэша мгновенно. CUDA-провайдер не включён: VRAM занята LLM+ASR.
+- ASR: Rust `orbita-asr`, GigaAM-v4 e2e int8 + TEN VAD, ONNX Runtime CPU
+  (3 потока), порт 8006, `INPUT_GAIN=30`, energy gate 0.3/900. Load ~1.1 с,
+  RSS ~0.47 ГиБ, GPU не занимает.
+- TTS: Rust `alisa-rs-cpu`, ONNX Runtime CPU, порт 9172, Ogg Opus 48 кГц;
+  CUDA-юнит disabled. GPU занят только llama.
 - hub: SearXNG с Bing (DuckDuckGo отдаёт 202), JSON API; quasar-server
   собран pnpm (нативные @discordjs/opus/better-sqlite3 пересобраны);
   nginx терминирует TLS по доменам из `deploy/proxy/domains/yandex.txt`
@@ -345,11 +345,15 @@ llama — `/root/backup-llama-np-20261118/` на CT 100, конфиг OpenClaw �
   `systemctl is-active llama` после теста. Текущий `NRestarts=2` у llama —
   следствие этих падений.
 
-## 4c. Rust-порт GigaAM v4 (04.12.2026, L2/L3, ветка `feat/asr-gigaam-v4`)
+## 4c. Rust-порт GigaAM v4 (04.12.2026, L4, production)
 
-- Ветка `feat/asr-gigaam-v4`, коммит `6f5e8c7`; worktree
-  `/Volumes/DATA/projects/orbita-asr-v4`. В `main` не влита, в прод не
-  выкатывалась. Прод по-прежнему Python/torch `qsg-asr` (`:8006`).
+- Ветка `feat/asr-gigaam-v4` сведена в `main`. Rust `orbita-asr` установлен
+  на CT106 и обслуживает `:8006`; Python `qsg-asr` остановлен и disabled.
+  Cutover выполнен 04.12.2026 через `deploy/asr/cutover.sh` (preflight на
+  `:8016`, backup, автоматический откат при ошибке). L4 на живой станции
+  пройден владельцем: короткие фразы, команда светом, длинная фраза и паузы.
+- Backup qsg: `/root/backup-qsg-before-orbita-asr-20261204-212351`.
+  Откат: `/opt/orbita-asr-src/deploy/asr/rollback.sh`.
 - `crates/orbita-asr` умеет `v4_rnnt` (raw) и `v4_e2e_rnnt` (e2e):
   общий `v4_rnnt_encoder`, raw/e2e decoder/joint/vocab; `max_tokens_per_step`
   из `config.json` (v4 = 10, v3 = 3); v3 — fallback-конфиг. Модель —
@@ -393,11 +397,12 @@ llama — `/root/backup-llama-np-20261118/` на CT 100, конфиг OpenClaw �
   RTF (CPU, включает 15-с таймауты no_final): qsg p50 0.768, p95 7.37;
   Rust TEN p50 0.228, p95 7.36; паузы qsg p50 0.483/p95 1.10, Rust
   0.411/0.696.
-- Подготовлены, но не установлены: `deploy/asr/orbita-asr.service`
-  (`VAD=ten`, `TEN_VAD_LIB`, gate 0.3/900), `deploy/asr/README.md` (модели,
-  бэкап, переключение, откат). `:8006`, `qsg-asr` и llama не трогались;
-  тестовый `:8016` остановлен. VAD-гейт пройден L2/L3; переключение `:8006`
-  и L4 на живой станции — решение владельца.
+- Установлено: `deploy/asr/orbita-asr.service` (`VAD=ten`,
+  `TEN_VAD_LIB=/opt/orbita/lib/libten_vad.so`, gate 0.3/900), модель и
+  TEN VAD с pinned SHA256. Сервис enabled/active, `:8006`; qsg unit и
+  drop-in сохранены для отката. Llama не затрагивалась, GPU занят только
+  llama. L4 пройден; переключение и откат описаны в
+  `deploy/asr/CUTOVER-CHECKLIST.md`.
 
 ## 5. Offline-заготовки
 
