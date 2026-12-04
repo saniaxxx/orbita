@@ -30,8 +30,10 @@ async fn main() -> Result<()> {
         glagol_jwt_key: config.glagol_jwt_key.clone(),
     });
     let api_app = build_router(Arc::clone(&state));
-    let http_app =
-        routers::build_router(Arc::clone(&state)).merge(uniproxy::router(config.clone()));
+    let http_app = routers::build_router(Arc::clone(&state)).merge(uniproxy::router(
+        config.clone(),
+        Arc::clone(&state.connections),
+    ));
 
     let api_addr: SocketAddr = format!("{}:{}", config.host, config.api_port)
         .parse()
@@ -50,7 +52,7 @@ async fn main() -> Result<()> {
     tracing::info!(
         %http_addr,
         sqlite = %config.sqlite_path,
-        "quasar HTTP routers and text uniproxy listening; voice input is not implemented yet"
+        "quasar HTTP routers and AAPI uniproxy listening"
     );
     tracing::info!(%api_addr, "quasar management API listening");
 

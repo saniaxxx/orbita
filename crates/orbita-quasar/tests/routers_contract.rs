@@ -59,6 +59,77 @@ fn json_body(value: Value) -> Body {
 }
 
 #[tokio::test]
+async fn serves_boot_sync_and_glagol_device_list() {
+    let (router, storage) = app();
+    storage
+        .get_or_create("parity-shadow", "yandexmicro")
+        .unwrap();
+    storage
+        .update_name_and_config(
+            "parity-shadow",
+            Some("Кухня"),
+            Some(&json!({"deviceConfig": {"locale": "en-US"}})),
+        )
+        .unwrap();
+
+    let (status, _, body) = call(
+        &router,
+        "GET",
+        "/quasar.yandex.net/get_sync_info?device_id=parity-shadow&platform=yandexmicro",
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["subscription"]["mode"], "transaction");
+    for key in [
+        "alice_pro_subscription",
+        "config",
+        "glagol",
+        "status",
+        "subscription",
+        "tags",
+    ] {
+        assert!(body.get(key).is_some(), "missing {key}");
+    }
+    for key in ["account_config", "device_config", "system_config"] {
+        assert!(body["config"].get(key).is_some(), "missing config.{key}");
+    }
+    assert_eq!(body["config"]["device_config"]["name"], "Кухня");
+    assert_eq!(body["config"]["device_config"]["locale"], "en-US");
+    assert!(
+        body["glagol"]["security"]["server_certificate"]
+            .as_str()
+            .is_some_and(|value| value.contains("BEGIN CERTIFICATE"))
+    );
+    assert!(
+        body["glagol"]["security"]["server_private_key"]
+            .as_str()
+            .is_some_and(|value| value.contains("PRIVATE KEY"))
+    );
+
+    let (status, _, body) = call(
+        &router,
+        "GET",
+        "/quasar.yandex.net/glagol/device_list",
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["status"], "ok");
+    let devices = body["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0]["id"], "parity-shadow");
+    assert_eq!(devices[0]["name"], "Кухня");
+    assert_eq!(devices[0]["config"]["name"], "Кухня");
+    assert!(devices[0]["glagol"]["security"]["server_certificate"].is_string());
+}
+
+#[tokio::test]
 async fn serves_probe_and_analytics_routes() {
     let (router, _) = app();
 
@@ -272,10 +343,11 @@ async fn serves_quasar_device_endpoints() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&response).unwrap()["hasCriticalUpdate"],
-        false
-    );
+    let body: Value = serde_json::from_slice(&response).unwrap();
+    assert_eq!(body["status"], "ok");
+    // TS omits `hasCriticalUpdate` when the platform has no configured
+    // update; OTA is not implemented in this port.
+    assert!(body.get("hasCriticalUpdate").is_none());
 
     let (status, _, response) = call(
         &router,

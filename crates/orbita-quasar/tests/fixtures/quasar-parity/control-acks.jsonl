@@ -1,0 +1,4 @@
+{"headers":{"x-uprx-device-id":"parity-shadow","x-uprx-device-model":"yandexmicro"},"path":"/uniproxy.alice.yandex.net/uni.ws","started_at":0,"type":"meta"}
+{"data":"QUFQSQoqCiYKJDUyZGU2NWYxLWMzYjEtNDlmZi05OTRhLWI1ZjBlNGY4NDgwMyoA","dir":"c","kind":"binary","ts_ms":0,"type":"frame"}
+{"data":"QUFQSQoqCiYKJGIwYWQ1N2U2LWU5NWUtNDg4MS1hNWJiLTM3MGFjOTcxNjFiYjIA","dir":"c","kind":"binary","ts_ms":100,"type":"frame"}
+{"data":"QUFQSQorCiYKJDM1MDZkYTNhLTVjZjEtNGQwZC04MmVkLTU3YTAyMzg4NThjZeIBAA==","dir":"c","kind":"binary","ts_ms":200,"type":"frame"}

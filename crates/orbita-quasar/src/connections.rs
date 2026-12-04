@@ -36,6 +36,16 @@ impl ConnectionRegistry {
             .push(connection);
     }
 
+    pub fn unregister(&self, duid: &str, connection: &Arc<dyn DeviceConnection>) {
+        let mut connections = self.lock();
+        if let Some(items) = connections.get_mut(duid) {
+            items.retain(|item| !Arc::ptr_eq(item, connection));
+            if items.is_empty() {
+                connections.remove(duid);
+            }
+        }
+    }
+
     pub fn is_connected(&self, duid: &str) -> bool {
         self.lock()
             .get(duid)

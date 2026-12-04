@@ -1,13 +1,22 @@
 //! SQLite station storage, mirroring the TypeORM store (SQLite flavour).
 
 use std::{
-    sync::{Mutex, MutexGuard},
+    sync::{Mutex, MutexGuard, OnceLock},
     time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow};
+use rcgen::{CertificateParams, DnType, KeyPair};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+
+const DEFAULT_QUASAR_CONFIG: &str = include_str!("fixtures/default_quasar_config.json");
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GlagolSecurity {
+    pub certificate: String,
+    pub private_key: String,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct StationInfo {
@@ -16,6 +25,7 @@ pub struct StationInfo {
     pub platform: String,
     pub quasar_config: Value,
     pub network_info: Value,
+    pub glagol_security: GlagolSecurity,
 }
 
 pub struct SqliteStorage {
@@ -59,16 +69,35 @@ impl SqliteStorage {
 
     pub fn get_or_create(&self, duid: &str, platform: &str) -> Result<StationInfo> {
         let connection = self.connection()?;
-        if let Some(info) = find(&connection, duid)? {
+        if let Some(mut info) = find(&connection, duid)? {
+            if info.glagol_security.certificate.is_empty()
+                || info.glagol_security.private_key.is_empty()
+            {
+                // Older rows stored a UUID placeholder. Generate the real
+                // pair lazily so a clean boot always gets usable glagol TLS
+                // material.
+                let security = generate_glagol_security()?;
+                connection.execute(
+                    "UPDATE stations SET glagol_security = ?1 WHERE id = ?2",
+                    params![security_json(&security), duid],
+                )?;
+                info.glagol_security = security;
+            }
             return Ok(info);
         }
 
-        let security = uuid::Uuid::new_v4().to_string();
+        let security = generate_glagol_security()?;
         connection.execute(
             "INSERT INTO stations
                  (id, name, platform, quasar_config, network_info, glagol_security)
-             VALUES (?1, '', ?2, ?3, '{}', ?4)",
-            params![duid, platform, default_config().to_string(), security],
+             VALUES (?1, ?2, ?3, ?4, '{}', ?5)",
+            params![
+                duid,
+                default_name(),
+                platform,
+                default_config().to_string(),
+                security_json(&security)
+            ],
         )?;
         find(&connection, duid)?.ok_or_else(|| anyhow!("station {duid} was not created"))
     }
@@ -76,7 +105,7 @@ impl SqliteStorage {
     pub fn list(&self) -> Result<Vec<StationInfo>> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT id, name, platform, quasar_config, network_info
+            "SELECT id, name, platform, quasar_config, network_info, glagol_security
              FROM stations ORDER BY id",
         )?;
         let rows = statement.query_map([], row_to_info)?;
@@ -136,7 +165,7 @@ impl SqliteStorage {
 fn find(connection: &Connection, duid: &str) -> Result<Option<StationInfo>> {
     connection
         .query_row(
-            "SELECT id, name, platform, quasar_config, network_info
+            "SELECT id, name, platform, quasar_config, network_info, glagol_security
              FROM stations WHERE id = ?1",
             [duid],
             row_to_info,
@@ -148,22 +177,63 @@ fn find(connection: &Connection, duid: &str) -> Result<Option<StationInfo>> {
 fn row_to_info(row: &rusqlite::Row<'_>) -> rusqlite::Result<StationInfo> {
     let config: String = row.get(3)?;
     let network: String = row.get(4)?;
+    let security: String = row.get(5)?;
     Ok(StationInfo {
         duid: row.get(0)?,
         name: row.get(1)?,
         platform: row.get(2)?,
         quasar_config: serde_json::from_str(&config).unwrap_or(Value::Null),
         network_info: serde_json::from_str(&network).unwrap_or(Value::Null),
+        glagol_security: serde_json::from_str::<Value>(&security)
+            .ok()
+            .and_then(|value| {
+                Some(GlagolSecurity {
+                    certificate: value.get("certificate")?.as_str()?.to_owned(),
+                    private_key: value.get("privateKey")?.as_str()?.to_owned(),
+                })
+            })
+            .unwrap_or_default(),
     })
 }
 
 fn default_config() -> Value {
-    json!({
-        "timezone": {
-            "name": "Europe/Moscow",
-            "offsetSeconds": 10800
-        }
+    static DEFAULT: OnceLock<Value> = OnceLock::new();
+    DEFAULT
+        .get_or_init(|| {
+            serde_json::from_str(DEFAULT_QUASAR_CONFIG)
+                .expect("the embedded default quasar config is valid JSON")
+        })
+        .clone()
+}
+
+fn generate_glagol_security() -> Result<GlagolSecurity> {
+    let key_pair = KeyPair::generate().context("generating the glagol key pair")?;
+    let mut params = CertificateParams::new(vec!["localhost".to_owned()])
+        .context("building glagol certificate parameters")?;
+    params.distinguished_name.push(DnType::CountryName, "RU");
+    params
+        .distinguished_name
+        .push(DnType::OrganizationName, "Yandex");
+    let certificate = params
+        .self_signed(&key_pair)
+        .context("signing the glagol certificate")?;
+    Ok(GlagolSecurity {
+        certificate: certificate.pem(),
+        private_key: key_pair.serialize_pem(),
     })
+}
+
+fn default_name() -> String {
+    let number = uuid::Uuid::new_v4().as_u128() % 100_000;
+    format!("My Favourite Yandex Station No. {number}")
+}
+
+fn security_json(security: &GlagolSecurity) -> String {
+    json!({
+        "certificate": security.certificate,
+        "privateKey": security.private_key,
+    })
+    .to_string()
 }
 
 fn merge_json(target: &mut Value, patch: &Value) {
@@ -195,6 +265,13 @@ mod tests {
         assert_eq!(created.duid, "duid-1");
         assert_eq!(created.platform, "yandexmicro");
         assert_eq!(created.quasar_config["timezone"]["name"], "Europe/Moscow");
+        assert!(
+            created
+                .glagol_security
+                .certificate
+                .contains("BEGIN CERTIFICATE")
+        );
+        assert!(created.glagol_security.private_key.contains("PRIVATE KEY"));
         assert_eq!(storage.list().unwrap().len(), 1);
 
         // A second call must not duplicate the row.
