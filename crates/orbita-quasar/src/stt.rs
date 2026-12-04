@@ -129,11 +129,14 @@ pub async fn run_stt(
                             continue;
                         }
                         None => {
+                            // The station stops sending audio at the end of
+                            // the utterance, but closing the STT socket here
+                            // makes it finalize before the tail of the phrase
+                            // has been processed. Keep the socket open and
+                            // let GigaAM's VAD/EOU produce the final; the
+                            // deadline below still bounds the wait.
                             input_open = false;
                             deadline = Some(Instant::now() + config.final_timeout);
-                            if let Err(error) = sink.send(WsMessage::Close(None)).await {
-                                tracing::debug!(%error, "STT close frame failed");
-                            }
                             continue;
                         }
                     }

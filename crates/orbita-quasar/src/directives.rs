@@ -456,6 +456,31 @@ fn alarm_add(arguments: &AlarmAddArgs, context: &DirectiveContext) -> TDirective
     raw_client_action("alarm_add_directive", &payload)
 }
 
+/// TextInput commands from the TypeScript `textToDirectiveMap`. The station's
+/// typed-text path is a fixed command map, not free-form LLM input.
+pub fn text_command(text: &str) -> Option<TDirective> {
+    match text.trim().to_lowercase().as_str() {
+        "громче" => Some(struct_client_action(
+            "sound_louder",
+            Struct::default(),
+            Some(true),
+        )),
+        "тише" => Some(struct_client_action(
+            "sound_quiter",
+            Struct::default(),
+            Some(true),
+        )),
+        "пауза" | "стоп" | "хватит" => Some(struct_client_action(
+            "clear_queue",
+            Struct::default(),
+            Some(true),
+        )),
+        // `дальше`, `играй`, `назад`, `продолжи`, `следующий` need the music
+        // queue in TS; this port has no music backend, so they are ignored.
+        _ => None,
+    }
+}
+
 fn struct_client_action(name: &str, payload: Struct, is_led_silent: Option<bool>) -> TDirective {
     TDirective {
         r#type: "client_action".to_owned(),

@@ -665,44 +665,41 @@ async fn voice_turn_end_to_end() {
 }
 
 #[tokio::test]
-async fn text_input_still_works() {
+async fn text_volume_command_is_a_directive() {
     let harness = Harness::start().await;
     let mut socket = harness.connect().await;
 
-    send_aapi(&mut socket, text_input("привет", "text-request")).await;
+    send_aapi(&mut socket, text_input("громче", "text-request")).await;
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut alice = None;
-    let mut asr_seen = false;
     let mut tts_seen = false;
     while Instant::now() < deadline {
         let Some(message) = next_received(&mut socket, Duration::from_millis(500)).await else {
             continue;
         };
         match message {
-            Received::Asr(_) => asr_seen = true,
-            Received::Alice(response) => alice = Some(*response),
+            Received::Alice(response) => {
+                alice = Some(*response);
+                break;
+            }
             Received::Tts { .. } => tts_seen = true,
-            Received::Close(_) => break,
             _ => {}
         }
     }
 
-    let alice = alice.expect("AliceResponse for a text input");
+    let alice = alice.expect("AliceResponse for a text command");
     assert_eq!(
         alice
             .voice_response
             .as_ref()
             .and_then(|voice| voice.output_speech.as_ref())
             .and_then(|speech| speech.text.as_deref()),
-        Some("Готово. Всё сделано.")
+        None
     );
-    assert!(tts_seen, "text answers are still synthesized");
-    assert!(!asr_seen, "text input must not produce AsrResult");
-    assert_eq!(
-        harness.processor.texts.lock().unwrap().as_slice(),
-        ["привет"]
-    );
+    assert_eq!(directive_names(&alice), ["sound_louder"]);
+    assert!(!tts_seen, "text commands are directives, not speech");
+    assert_eq!(harness.processor.hits.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]
@@ -714,7 +711,8 @@ async fn should_listen_is_forwarded() {
         .store(true, Ordering::Relaxed);
     let mut socket = harness.connect().await;
 
-    send_aapi(&mut socket, text_input("расскажи сказку", "listen-request")).await;
+    send_aapi(&mut socket, voice_input(42, "listen-request")).await;
+    send_audio(&mut socket, 42).await;
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut alice = None;

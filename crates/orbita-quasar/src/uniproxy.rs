@@ -419,7 +419,11 @@ impl Connection {
                 .unwrap_or(0),
             reference_message_id,
         };
-        self.start_turn(text, refs);
+        // Match TS `InputHandler.processTextInput`: typed text is a fixed
+        // command map, never free-form processor input.
+        let directive = directives::text_command(&text);
+        let directives = directive.into_iter().collect::<Vec<_>>();
+        send_alice_response(&self.out, "", &directives, false, &refs);
     }
 
     fn handle_server_action(
@@ -954,7 +958,7 @@ fn send_alice_response(
             ..Default::default()
         }),
         voice_response: Some(TVoiceResponse {
-            output_speech: Some(TOutputSpeech {
+            output_speech: (!text.is_empty()).then(|| TOutputSpeech {
                 text: Some(text.to_owned()),
             }),
             should_listen,
