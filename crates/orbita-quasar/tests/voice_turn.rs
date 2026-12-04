@@ -68,6 +68,7 @@ async fn asr_socket(mut socket: WebSocket, state: Arc<AsrState>) {
     if let Some(Ok(Message::Text(config))) = socket.recv().await {
         *state.config.lock().unwrap() = Some(config.to_string());
     }
+    let mut final_sent = false;
     while let Some(message) = socket.recv().await {
         let Ok(Message::Binary(bytes)) = message else {
             break;
@@ -86,17 +87,24 @@ async fn asr_socket(mut socket: WebSocket, state: Arc<AsrState>) {
         {
             return;
         }
-        if state.mode.load(Ordering::Relaxed) == ASR_FINAL {
+        if state.mode.load(Ordering::Relaxed) == ASR_FINAL && !final_sent {
             let final_event = json!({
                 "end_of_utt": true,
                 "text": "Алиса, привет",
                 "result_type": "final",
                 "reason": "eou_silence"
             });
-            let _ = socket
+            if socket
                 .send(Message::Text(final_event.to_string().into()))
-                .await;
-            return;
+                .await
+                .is_err()
+            {
+                return;
+            }
+            final_sent = true;
+            // Keep the socket open: returning here closes it immediately and
+            // the client can observe `Ended` before the final text. The real
+            // ASR service keeps the connection until the client closes it.
         }
     }
 }
