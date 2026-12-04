@@ -1,8 +1,11 @@
 //! Streaming VAD buffer, ported from `asr_core/processors/vad_processor.py`.
 //!
-//! TEN VAD is behind [`VadDetector`]; the default energy detector keeps the
-//! pipeline usable without the native library, and the real TEN detector can be
-//! added later without touching endpointing.
+//! TEN VAD is behind [`VadDetector`] (see [`crate::ten_vad`]); the energy
+//! detector remains an explicit fallback for hosts without the native
+//! library. The buffer also ports qsg's energy gate: after VAD extraction,
+//! segments quieter than `peak_segment_rms * ratio` (capped at
+//! `energy_gate_max_rms` raw int16 RMS) are dropped, so amplified room noise
+//! does not keep an utterance open.
 
 pub const HOP_SIZE: usize = 256;
 pub const SAMPLE_RATE: usize = 16_000;
@@ -12,6 +15,41 @@ pub struct VoiceSegment {
     pub start_sample: usize,
     pub end_sample: usize,
     pub audio: Vec<i16>,
+}
+
+/// qsg's `VAD_ENERGY_GATE_RATIO` / `VAD_ENERGY_GATE_MAX_RMS` pair.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EnergyGate {
+    pub ratio: f32,
+    /// Cap in raw int16 RMS, not normalized float. 900 is the stand value.
+    pub max_rms: f32,
+}
+
+impl Default for EnergyGate {
+    fn default() -> Self {
+        Self {
+            ratio: 0.0,
+            max_rms: 900.0,
+        }
+    }
+}
+
+/// qsg's `VAD_ENERGY_FALLBACK_*` settings, used when VAD finds no segment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EnergyFallback {
+    pub enabled: bool,
+    pub min_rms: f32,
+    pub min_peak: f32,
+}
+
+impl Default for EnergyFallback {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_rms: 0.06,
+            min_peak: 0.25,
+        }
+    }
 }
 
 pub trait VadDetector: Send {
@@ -137,12 +175,14 @@ pub fn extract_voice_segments(
     max_gap_ms: u64,
     speech_pad_ms: u64,
     sample_rate: usize,
+    fallback: EnergyFallback,
 ) -> Vec<VoiceSegment> {
     let _ = threshold; // the detector already applies it
     let mut segments = detect_segments(detector, audio, min_speech_ms, min_silence_ms, sample_rate);
 
     if segments.is_empty()
-        && let Some(segment) = energy_fallback_segment(audio, 0.06, 0.25)
+        && fallback.enabled
+        && let Some(segment) = energy_fallback_segment(audio, fallback.min_rms, fallback.min_peak)
     {
         segments.push(segment);
     }
@@ -179,6 +219,64 @@ pub fn extract_voice_segments(
         .collect()
 }
 
+/// Raw int16 RMS, the unit qsg's energy gate uses (`np.float32` samples
+/// before normalization).
+fn int16_rms(audio: &[i16]) -> f32 {
+    if audio.is_empty() {
+        return 0.0;
+    }
+    let sum: f64 = audio
+        .iter()
+        .map(|sample| {
+            let value = *sample as f64;
+            value * value
+        })
+        .sum();
+    (sum / audio.len() as f64).sqrt() as f32
+}
+
+/// Keep/drop decision for one chunk, given the raw int16 RMS of each segment.
+///
+/// The peak starts at zero for every utterance. Because the threshold for the
+/// first segment is `min(0 * ratio, max_rms) = 0`, the first segment is always
+/// kept and seeds the peak, exactly like the Python implementation. `peak` is
+/// updated only from kept segments.
+fn gate_decisions(rms_values: &[f32], peak: &mut f32, gate: EnergyGate) -> Vec<bool> {
+    if gate.ratio <= 0.0 {
+        return vec![true; rms_values.len()];
+    }
+
+    let mut decisions = Vec::with_capacity(rms_values.len());
+    for &rms in rms_values {
+        let threshold = (*peak * gate.ratio).min(gate.max_rms);
+        let keep = rms >= threshold;
+        tracing::debug!(rms, peak = *peak, threshold, keep, "vad_energy_gate");
+        if keep {
+            *peak = peak.max(rms);
+        }
+        decisions.push(keep);
+    }
+    decisions
+}
+
+/// Apply `VAD_ENERGY_GATE_RATIO` to segments from one buffer chunk.
+fn apply_energy_gate(
+    segments: Vec<VoiceSegment>,
+    peak: &mut f32,
+    gate: EnergyGate,
+) -> Vec<VoiceSegment> {
+    let rms_values: Vec<f32> = segments
+        .iter()
+        .map(|segment| int16_rms(&segment.audio))
+        .collect();
+    let decisions = gate_decisions(&rms_values, peak, gate);
+    segments
+        .into_iter()
+        .zip(decisions)
+        .filter_map(|(segment, keep)| keep.then_some(segment))
+        .collect()
+}
+
 pub struct StreamingVadBuffer {
     sample_rate: usize,
     threshold: f32,
@@ -188,6 +286,8 @@ pub struct StreamingVadBuffer {
     merge_segments: bool,
     chunk_size_samples: usize,
     speech_pad_ms: u64,
+    energy_gate: EnergyGate,
+    energy_fallback: EnergyFallback,
     detector: Box<dyn VadDetector>,
     audio_buffer: Vec<i16>,
     total_samples_received: usize,
@@ -196,6 +296,8 @@ pub struct StreamingVadBuffer {
     accumulated_voice_audio: Vec<i16>,
     last_voice_segment_end: usize,
     recent_silence_gap_ms: f64,
+    /// Loudest kept segment of the current utterance, raw int16 RMS.
+    peak_segment_rms: f32,
 }
 
 impl StreamingVadBuffer {
@@ -220,6 +322,8 @@ impl StreamingVadBuffer {
             merge_segments,
             chunk_size_samples: ((chunk_size_ms as usize * sample_rate) / 1000).max(1),
             speech_pad_ms,
+            energy_gate: EnergyGate::default(),
+            energy_fallback: EnergyFallback::default(),
             detector,
             audio_buffer: Vec::new(),
             total_samples_received: 0,
@@ -228,7 +332,23 @@ impl StreamingVadBuffer {
             accumulated_voice_audio: Vec::new(),
             last_voice_segment_end: 0,
             recent_silence_gap_ms: 0.0,
+            peak_segment_rms: 0.0,
         }
+    }
+
+    /// Port of qsg's `VAD_ENERGY_GATE_RATIO`/`VAD_ENERGY_GATE_MAX_RMS`.
+    pub fn with_energy_gate(mut self, ratio: f32, max_rms: f32) -> Self {
+        self.energy_gate = EnergyGate {
+            ratio: ratio.max(0.0),
+            max_rms: max_rms.max(0.0),
+        };
+        self
+    }
+
+    /// Port of qsg's `VAD_ENERGY_FALLBACK_*`.
+    pub fn with_energy_fallback(mut self, fallback: EnergyFallback) -> Self {
+        self.energy_fallback = fallback;
+        self
     }
 
     pub fn add_audio(&mut self, audio: &[i16]) {
@@ -259,7 +379,11 @@ impl StreamingVadBuffer {
             self.max_gap_ms,
             self.speech_pad_ms,
             self.sample_rate,
+            self.energy_fallback,
         );
+        // orbita: energy gate, before the silence-gap maths and accumulation,
+        // matching `StreamingVADBuffer.process_available_audio` in qsg.
+        let segments = apply_energy_gate(segments, &mut self.peak_segment_rms, self.energy_gate);
 
         if let Some(first) = segments.first() {
             let first_start = self.total_samples_processed + first.start_sample;
@@ -308,10 +432,26 @@ impl StreamingVadBuffer {
         &self.voice_segments
     }
 
+    /// Loudest kept segment of the current utterance, raw int16 RMS.
+    pub fn peak_segment_rms(&self) -> f32 {
+        self.peak_segment_rms
+    }
+
+    /// Samples handed to the detector so far (complete chunks plus flushes).
+    pub fn total_samples_processed(&self) -> usize {
+        self.total_samples_processed
+    }
+
+    /// Silence after the last voiced segment, used for EOU.
+    pub fn recent_silence_gap_ms(&self) -> f64 {
+        self.recent_silence_gap_ms
+    }
+
     pub fn clear_accumulated_audio(&mut self) {
         self.accumulated_voice_audio.clear();
         self.voice_segments.clear();
         self.recent_silence_gap_ms = 0.0;
+        self.peak_segment_rms = 0.0;
     }
 
     pub fn clear(&mut self) {
@@ -322,6 +462,7 @@ impl StreamingVadBuffer {
         self.total_samples_processed = 0;
         self.last_voice_segment_end = 0;
         self.recent_silence_gap_ms = 0.0;
+        self.peak_segment_rms = 0.0;
     }
 }
 
@@ -396,5 +537,238 @@ mod tests {
         buffer.process_available_audio(false);
         assert!(!buffer.accumulated_audio().is_empty());
         assert!(buffer.has_recent_silence_gap(100.0));
+    }
+
+    fn constant_segment(amplitude: i16, samples: usize) -> VoiceSegment {
+        VoiceSegment {
+            start_sample: 0,
+            end_sample: samples,
+            audio: vec![amplitude; samples],
+        }
+    }
+
+    #[test]
+    fn energy_gate_keeps_the_first_segment_and_drops_quiet_ones() {
+        let gate = EnergyGate {
+            ratio: 0.3,
+            max_rms: 900.0,
+        };
+        let mut peak = 0.0;
+        let kept = apply_energy_gate(
+            vec![
+                constant_segment(1_000, 800),
+                constant_segment(200, 800),
+                constant_segment(900, 800),
+                constant_segment(100, 800),
+            ],
+            &mut peak,
+            gate,
+        );
+        let amplitudes: Vec<i16> = kept.iter().map(|segment| segment.audio[0]).collect();
+        assert_eq!(amplitudes, vec![1_000, 900]);
+        assert_eq!(peak, 1_000.0);
+    }
+
+    #[test]
+    fn energy_gate_caps_the_threshold() {
+        let gate = EnergyGate {
+            ratio: 0.3,
+            max_rms: 900.0,
+        };
+        // peak * ratio would be 1500, but the stand cap is 900 raw int16 RMS.
+        let mut peak = 5_000.0;
+        let kept = apply_energy_gate(
+            vec![constant_segment(950, 800), constant_segment(850, 800)],
+            &mut peak,
+            gate,
+        );
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].audio[0], 950);
+    }
+
+    #[test]
+    fn energy_gate_ratio_zero_keeps_everything() {
+        let mut peak = 0.0;
+        let kept = apply_energy_gate(
+            vec![constant_segment(10, 800), constant_segment(1, 800)],
+            &mut peak,
+            EnergyGate {
+                ratio: 0.0,
+                max_rms: 900.0,
+            },
+        );
+        assert_eq!(kept.len(), 2);
+        assert_eq!(peak, 0.0, "a disabled gate must not learn a peak");
+    }
+
+    struct FlagVad {
+        flags: Vec<u8>,
+        index: usize,
+    }
+
+    impl FlagVad {
+        fn new(flags: Vec<u8>) -> Self {
+            Self { flags, index: 0 }
+        }
+    }
+
+    impl VadDetector for FlagVad {
+        fn process(&mut self, _frame: &[i16]) -> (f32, bool) {
+            let flag = self.flags.get(self.index).copied().unwrap_or(0);
+            self.index += 1;
+            (if flag == 0 { 0.0 } else { 1.0 }, flag != 0)
+        }
+    }
+
+    fn pairs(value: &serde_json::Value) -> Vec<(usize, usize)> {
+        value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pair| {
+                (
+                    pair[0].as_u64().unwrap() as usize,
+                    pair[1].as_u64().unwrap() as usize,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn matches_the_python_ten_vad_fixture() {
+        // Captured on CT106 with qsg's `StreamingVADBuffer`, ten_vad 1.0.6.10
+        // (native 2.1.0). Frame flags replay the real TEN VAD decisions; the
+        // fixture locks the segmenter, merge/pad and energy gate to Python.
+        const FIXTURE: &str = include_str!("../tests/fixtures/ten_vad_python.json");
+        let fixture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+        let sample_rate = fixture["sample_rate"].as_u64().unwrap() as usize;
+        let chunk_samples = fixture["chunk_samples"].as_u64().unwrap() as usize;
+        let gate = EnergyGate {
+            ratio: fixture["gate_ratio"].as_f64().unwrap() as f32,
+            max_rms: fixture["gate_max_rms"].as_f64().unwrap() as f32,
+        };
+        let fallback = EnergyFallback {
+            enabled: false,
+            ..EnergyFallback::default()
+        };
+
+        for file in fixture["files"].as_array().unwrap() {
+            let id = file["id"].as_str().unwrap();
+            let samples = file["samples"].as_u64().unwrap() as usize;
+            let chunks = file["chunks"].as_array().unwrap();
+            let mut offset = 0_usize;
+            let mut peak = 0.0_f32;
+            let mut kept_global = Vec::new();
+
+            for (index, chunk) in chunks.iter().enumerate() {
+                let chunk_len = (samples - offset).min(chunk_samples);
+                let audio = vec![0_i16; chunk_len];
+                let flags: Vec<u8> = chunk["flags"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|flag| flag.as_u64().unwrap() as u8)
+                    .collect();
+
+                let raw = detect_segments(
+                    &mut FlagVad::new(flags.clone()),
+                    &audio,
+                    200,
+                    100,
+                    sample_rate,
+                );
+                assert_eq!(raw, pairs(&chunk["raw"]), "{id} chunk {index} raw");
+
+                let voice = extract_voice_segments(
+                    &audio,
+                    &mut FlagVad::new(flags),
+                    0.3,
+                    200,
+                    100,
+                    true,
+                    300,
+                    200,
+                    sample_rate,
+                    fallback,
+                );
+                let voice_ranges: Vec<(usize, usize)> = voice
+                    .iter()
+                    .map(|segment| (segment.start_sample, segment.end_sample))
+                    .collect();
+                let expected_voice: Vec<(usize, usize)> = chunk["voice"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|segment| {
+                        (
+                            segment["start"].as_u64().unwrap() as usize - offset,
+                            segment["end"].as_u64().unwrap() as usize - offset,
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    voice_ranges, expected_voice,
+                    "{id} chunk {index} merged/padded segments"
+                );
+
+                let rms_values: Vec<f32> = chunk["voice"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|segment| segment["rms"].as_f64().unwrap() as f32)
+                    .collect();
+                let expected_kept: Vec<bool> = chunk["kept"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|keep| keep.as_bool().unwrap())
+                    .collect();
+                let decisions = gate_decisions(&rms_values, &mut peak, gate);
+                assert_eq!(decisions, expected_kept, "{id} chunk {index} energy gate");
+
+                for (segment, keep) in chunk["voice"].as_array().unwrap().iter().zip(decisions) {
+                    if keep {
+                        kept_global.push((
+                            segment["start"].as_u64().unwrap() as usize,
+                            segment["end"].as_u64().unwrap() as usize,
+                        ));
+                    }
+                }
+                offset += chunk_len;
+            }
+
+            assert_eq!(
+                kept_global,
+                pairs(&file["kept_global"]),
+                "{id} accumulated segments"
+            );
+            let expected_peak = file["peak_after"].as_f64().unwrap() as f32;
+            assert!(
+                (peak - expected_peak).abs() < 1e-3,
+                "{id} peak {peak} != {expected_peak}"
+            );
+        }
+    }
+
+    #[test]
+    fn clear_accumulated_audio_resets_the_gate_peak() {
+        let speech = vec![4_000_i16; 8_000];
+        let mut buffer = StreamingVadBuffer::new(
+            SAMPLE_RATE,
+            0.1,
+            100,
+            100,
+            300,
+            true,
+            500,
+            0,
+            Box::new(EnergyVad::new(0.1)),
+        )
+        .with_energy_gate(0.3, 900.0);
+        buffer.add_audio(&speech);
+        buffer.process_available_audio(true);
+        assert!(buffer.peak_segment_rms > 0.0);
+        buffer.clear_accumulated_audio();
+        assert_eq!(buffer.peak_segment_rms, 0.0);
     }
 }

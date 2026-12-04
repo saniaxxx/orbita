@@ -2,7 +2,8 @@ use std::{net::SocketAddr, sync::Arc};
 
 use anyhow::{Context, Result, bail};
 use orbita_asr::{
-    AppState, Config, EnergyVad, FakeRecognizer, Recognizer, VadDetector, build_router,
+    AppState, Config, EnergyVad, FakeRecognizer, Recognizer, TenVadLibrary, VadDetector,
+    build_router,
 };
 
 #[tokio::main]
@@ -17,11 +18,34 @@ async fn main() -> Result<()> {
     };
 
     let threshold = config.vad_threshold;
-    let vad_factory: Arc<dyn Fn() -> Box<dyn VadDetector> + Send + Sync> = match config.vad.as_str()
-    {
-        "energy" => Arc::new(move || Box::new(EnergyVad::new(threshold))),
-        other => bail!("VAD={other} is not implemented yet; only 'energy' is available"),
-    };
+    let vad_factory: Arc<dyn Fn() -> Result<Box<dyn VadDetector>, String> + Send + Sync> =
+        match config.vad.as_str() {
+            "ten" => {
+                let library = TenVadLibrary::load(config.ten_vad_lib.as_deref())?;
+                tracing::info!(
+                    path = %library.path().display(),
+                    version = library.version().unwrap_or("unknown"),
+                    threshold,
+                    "TEN VAD library loaded"
+                );
+                let library = Arc::new(library);
+                Arc::new(move || {
+                    library
+                        .create_detector(threshold)
+                        .map(|detector| Box::new(detector) as Box<dyn VadDetector>)
+                        .map_err(|error| error.to_string())
+                })
+            }
+            "energy" => {
+                tracing::warn!(
+                    threshold,
+                    "VAD=energy: using the RMS energy detector, NOT TEN VAD; \
+                     endpointing is sensitive to the threshold and to microphone gain"
+                );
+                Arc::new(move || Ok(Box::new(EnergyVad::new(threshold)) as Box<dyn VadDetector>))
+            }
+            other => bail!("VAD={other} is not supported; use 'ten' or 'energy'"),
+        };
 
     let state = Arc::new(AppState {
         config: Arc::new(config.clone()),

@@ -369,14 +369,35 @@ llama — `/root/backup-llama-np-20261118/` на CT 100, конфиг OpenClaw �
   Rust обрезает больше (8/10 коротких против 5/10), при 0.0002 — 6/10.
   Причина — порог energy VAD, а не модель; переносить порог на станцию без
   калибровки нельзя.
-- TEN VAD не портирован: qsg использует C-библиотеку `ten_vad`
-  (`ten_vad_create/process/destroy`, hop 256), Apache-2.0 с условиями Agora.
-  Оценка порта — 2–3 дня (FFI + сегментация + фикстуры/L3). Рекомендация:
-  A) порт TEN VAD до переключения; B) energy VAD только с калибровкой на
-  станции и L3/L4. Решение о переключении и push — за владельцем.
-- Подготовлены, но не установлены: `deploy/asr/orbita-asr.service`,
-  `deploy/asr/README.md` (модели, бэкап, переключение, откат). `:8006`,
-  `qsg-asr` и llama не трогались; тестовый `:8016` остановлен.
+- TEN VAD портирован (04.12.2026, L2/L3): `VAD=ten` грузит
+  `libten_vad.so` через `libloading` (без линковки на этапе сборки),
+  `TEN_VAD_LIB` задаёт путь. Отсутствие библиотеки — понятная ошибка старта,
+  а не молчаливая подмена; `VAD=energy` остаётся явным fallback с
+  предупреждением. Порт `vad_processor.py`: energy gate `0.3`/`900`,
+  min speech/silence, EOU 0.6/1.5, `INPUT_GAIN` один раз до VAD,
+  `RECOGNIZE_GAIN=1`. Библиотека — `ten_vad` 1.0.6.10, native 2.1.0,
+  Apache-2.0 с условиями Agora, не коммитится; путь на CT106
+  `/opt/qsg/venv/lib/python3.13/site-packages/ten_vad/lib/Linux/x64/libten_vad.so`.
+- Паритет VAD (L2, 75 файлов = 45 Golos + 30 пауз): при `INPUT_GAIN=1` и
+  отдельно при `INPUT_GAIN=30` совпали списки сегментов, kept samples,
+  первое final-событие (reason/voice_ms/fed_samples) и peak — 75/75 в обоих
+  прогонах. Python и Rust загружают один и тот же `.so`; фикстура
+  `crates/orbita-asr/tests/fixtures/ten_vad_python.json` фиксирует
+  сегментацию и gate на реальных флагах TEN VAD.
+- L3-replay WS (CPU, qsg `:8006` без рестарта, Rust на `127.0.0.1:8016`,
+  одинаковый `INPUT_GAIN=30`): 45 Golos — у обоих 38 final/7 no_final, WER
+  относительно ref 17.56% (36/205), pairwise 12.63%; на 30 паузах — 30/30
+  final, коротких финалов p500 0/10, p700 2/10, p900 3/10, классификация
+  «обрезано/полностью» совпала 30/30. Текстовые расхождения — v3 Python
+  против v4 e2e (Synergy TV/Синергия ТВ, Pink/Пинк, числа), не VAD.
+  RTF (CPU, включает 15-с таймауты no_final): qsg p50 0.768, p95 7.37;
+  Rust TEN p50 0.228, p95 7.36; паузы qsg p50 0.483/p95 1.10, Rust
+  0.411/0.696.
+- Подготовлены, но не установлены: `deploy/asr/orbita-asr.service`
+  (`VAD=ten`, `TEN_VAD_LIB`, gate 0.3/900), `deploy/asr/README.md` (модели,
+  бэкап, переключение, откат). `:8006`, `qsg-asr` и llama не трогались;
+  тестовый `:8016` остановлен. VAD-гейт пройден L2/L3; переключение `:8006`
+  и L4 на живой станции — решение владельца.
 
 ## 5. Offline-заготовки
 

@@ -25,6 +25,7 @@ fn config() -> Config {
         host: "127.0.0.1".to_owned(),
         port: 0,
         input_gain: 1.0,
+        recognize_gain: 1.0,
         vad_threshold: 0.1,
         eou_silence_ms: 100,
         min_utterance_ms: 100,
@@ -39,6 +40,12 @@ fn config() -> Config {
         language: "ru".to_owned(),
         engine: "fake".to_owned(),
         vad: "energy".to_owned(),
+        energy_gate_ratio: 0.0,
+        energy_gate_max_rms: 900.0,
+        energy_fallback_enabled: true,
+        energy_fallback_rms: 0.06,
+        energy_fallback_peak: 0.25,
+        ten_vad_lib: None,
     }
 }
 
@@ -47,10 +54,10 @@ async fn start_server() -> String {
         config: Arc::new(config()),
         recognizer: Arc::new(FakeRecognizer::new("тест")),
         vad_factory: Arc::new(|| {
-            Box::new(ScriptedVad {
+            Ok(Box::new(ScriptedVad {
                 frame: 0,
                 speech_to: 30,
-            })
+            }) as Box<dyn VadDetector>)
         }),
     });
     let app = build_router(state);

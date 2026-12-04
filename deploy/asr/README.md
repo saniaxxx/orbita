@@ -112,10 +112,38 @@ this repository. Test harness and calibration scripts live only on CT100.
 
 Status: unit and cutover steps are prepared in the `feat/asr-gigaam-v4`
 branch, but **not installed**. Production remains on Python `qsg-asr`
-(`:8006`). Do not switch before the VAD gate: the Rust port has energy VAD
-only, while qsg uses TEN VAD + the energy gate. L3 replay showed that energy
-VAD is threshold-sensitive on pauses (see `docs/state.md` §4c); port TEN VAD
-or calibrate on station recordings and pass L4 first.
+(`:8006`). TEN VAD and qsg's energy gate are now ported: `VAD=ten` loads
+`libten_vad.so` at run time via `libloading`, and the segmenter is locked to
+Python by a fixture. L2/L3 replay matched qsg's VAD segment-for-segment; a
+live station (L4) check is still outstanding, so switching `:8006` is the
+owner's decision.
+
+TEN VAD is **not vendored**. Use the same shared object as qsg
+(`/opt/qsg/venv/lib/python3.13/site-packages/ten_vad/lib/Linux/x64/libten_vad.so`,
+`ten_vad` 1.0.6.10 / native 2.1.0, Apache-2.0 with additional conditions) and
+install `libc++1` on Linux. Set `TEN_VAD_LIB` to that path. `VAD=energy`
+remains an explicit fallback with a startup warning; it is threshold-sensitive
+on pauses (see `docs/state.md` §4c).
+
+### VAD parity (L2/L3, 04.12.2026)
+
+- `VAD=ten` uses the same `libten_vad.so` as qsg. A missing library fails
+  startup with a message naming `TEN_VAD_LIB`; it never silently falls back.
+- The port follows `vad_processor.py`: energy gate `VAD_ENERGY_GATE_RATIO=0.3`
+  with `VAD_ENERGY_GATE_MAX_RMS=900`, `VAD_MIN_SILENCE_DURATION=0.6`,
+  `VAD_MIN_SPEECH_DURATION=1.5`, `INPUT_GAIN` once before VAD, and
+  `RECOGNIZE_GAIN=1`.
+- On the 75-file replay set (45 Golos + 30 files with inserted pauses),
+  Python and Rust matched on every file at `INPUT_GAIN=1` and again at
+  `INPUT_GAIN=30`: identical kept segment lists, kept samples, first final
+  event (reason, voice time, fed samples) and peak. The committed fixture
+  `crates/orbita-asr/tests/fixtures/ten_vad_python.json` locks segmentation
+  and the gate to Python using real TEN VAD frame flags.
+- Live WebSocket replay (Rust on `127.0.0.1:8016`, qsg on `:8006`, both with
+  `INPUT_GAIN=30`): 45 Golos gave 38 final/7 no_final on both; 30 pause files
+  gave 30/30 final and the same short/full classification on 30/30. Text
+  differences are the v3 (Python) versus v4 e2e (Rust) models, not VAD.
+- L4 on the real station and the production cutover are still outstanding.
 
 ### Model files (not committed)
 
@@ -151,10 +179,13 @@ install -m 0755 target/release/orbita-asr /usr/local/bin/orbita-asr
 install -d /opt/orbita/asr
 ```
 
-Test on `:8016` with the same environment as the unit but `PORT=8016`, and
-drive it with a WebSocket client (config `{"sample_rate":16000}`, PCM16
-frames). Compare transcripts, EOU and p95 with `qsg-asr`; keep the test
-instance off `:8006`.
+Test on `:8016` with the same environment as the unit but `PORT=8016` and
+`HOST=127.0.0.1`, and drive it with a WebSocket client (config
+`{"sample_rate":16000}`, PCM16 frames). Compare transcripts, EOU and p95 with
+`qsg-asr`; keep the test instance off `:8006`. Preflight `free -m` ≥ 2 GiB,
+set `CUDA_VISIBLE_DEVICES=` and keep `GIGAAM_DEVICE=cpu` so llama is not
+touched. `examples/vad_segments` dumps the Rust VAD timeline for
+segment-by-segment comparison with Python.
 
 ### Cutover (after the VAD gate and owner approval)
 

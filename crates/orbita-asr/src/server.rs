@@ -24,7 +24,10 @@ use crate::{
 pub struct AppState {
     pub config: Arc<Config>,
     pub recognizer: Arc<dyn Recognizer>,
-    pub vad_factory: Arc<dyn Fn() -> Box<dyn VadDetector> + Send + Sync>,
+    /// Builds one detector per session. `VAD=ten` can fail here (for example
+    /// when the native handle cannot be created); the session is closed with
+    /// an error instead of silently switching detectors.
+    pub vad_factory: Arc<dyn Fn() -> Result<Box<dyn VadDetector>, String> + Send + Sync>,
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
@@ -68,7 +71,10 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
         return;
     }
 
-    let mut session = new_session(&state);
+    let Some(mut session) = new_session(&state) else {
+        let _ = socket.close().await;
+        return;
+    };
     while let Some(message) = socket.recv().await {
         let message = match message {
             Ok(message) => message,
@@ -96,7 +102,11 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
                     final_seen |= transcript.end_of_utt;
                 }
                 if final_seen {
-                    session = new_session(&state);
+                    let Some(next) = new_session(&state) else {
+                        let _ = socket.close().await;
+                        return;
+                    };
+                    session = next;
                 }
             }
             Message::Text(_) => {}
@@ -106,10 +116,16 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
     }
 }
 
-fn new_session(state: &AppState) -> StreamingAsrSession {
-    StreamingAsrSession::new(
-        Arc::clone(&state.config),
-        Arc::clone(&state.recognizer),
-        (state.vad_factory)(),
-    )
+fn new_session(state: &AppState) -> Option<StreamingAsrSession> {
+    match (state.vad_factory)() {
+        Ok(detector) => Some(StreamingAsrSession::new(
+            Arc::clone(&state.config),
+            Arc::clone(&state.recognizer),
+            detector,
+        )),
+        Err(error) => {
+            tracing::error!(%error, "cannot create the VAD detector");
+            None
+        }
+    }
 }

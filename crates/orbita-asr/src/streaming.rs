@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::{
     config::{Config, SAMPLE_RATE, StreamingMode},
     recognizer::Recognizer,
-    vad::{StreamingVadBuffer, VadDetector},
+    vad::{EnergyFallback, StreamingVadBuffer, VadDetector},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -59,7 +59,13 @@ impl StreamingAsrSession {
             500,
             config.speech_pad_ms,
             detector,
-        );
+        )
+        .with_energy_gate(config.energy_gate_ratio, config.energy_gate_max_rms)
+        .with_energy_fallback(EnergyFallback {
+            enabled: config.energy_fallback_enabled,
+            min_rms: config.energy_fallback_rms,
+            min_peak: config.energy_fallback_peak,
+        });
         Self {
             config,
             recognizer,
@@ -78,8 +84,12 @@ impl StreamingAsrSession {
         if pcm16.is_empty() {
             return Vec::new();
         }
-        self.full_audio_chunks.push(pcm16.to_vec());
-        self.vad.add_audio(pcm16);
+        // qsg applies INPUT_GAIN once, in the streaming path, before VAD.
+        // Recognition then uses RECOGNIZE_GAIN (default 1), so the model sees
+        // the same samples as the detector.
+        let audio = apply_input_gain(pcm16, self.config.input_gain);
+        self.full_audio_chunks.push(audio.clone());
+        self.vad.add_audio(&audio);
         self.vad.process_available_audio(false);
         self.events_after_vad_update(false, "final_flush").await
     }
@@ -222,7 +232,7 @@ impl StreamingAsrSession {
     ) -> Vec<AsrEvent> {
         let samples: Vec<f32> = audio
             .iter()
-            .map(|sample| (*sample as f32 / 32768.0 * self.config.input_gain).clamp(-1.0, 1.0))
+            .map(|sample| (*sample as f32 / 32768.0 * self.config.recognize_gain).clamp(-1.0, 1.0))
             .collect();
 
         let segments = match self
@@ -273,6 +283,16 @@ impl StreamingAsrSession {
     }
 }
 
+fn apply_input_gain(pcm16: &[i16], gain: f32) -> Vec<i16> {
+    if (gain - 1.0).abs() <= f32::EPSILON {
+        return pcm16.to_vec();
+    }
+    pcm16
+        .iter()
+        .map(|sample| ((*sample as f32) * gain).clamp(-32768.0, 32767.0) as i16)
+        .collect()
+}
+
 fn new_phrase_id() -> String {
     Uuid::new_v4().simple().to_string()
 }
@@ -301,6 +321,7 @@ mod tests {
             host: "127.0.0.1".to_owned(),
             port: 0,
             input_gain: 1.0,
+            recognize_gain: 1.0,
             vad_threshold: 0.1,
             eou_silence_ms: 100,
             min_utterance_ms: 100,
@@ -315,6 +336,12 @@ mod tests {
             language: "ru".to_owned(),
             engine: "fake".to_owned(),
             vad: "energy".to_owned(),
+            energy_gate_ratio: 0.0,
+            energy_gate_max_rms: 900.0,
+            energy_fallback_enabled: true,
+            energy_fallback_rms: 0.06,
+            energy_fallback_peak: 0.25,
+            ten_vad_lib: None,
         })
     }
 
@@ -324,6 +351,16 @@ mod tests {
 
     fn silence() -> Vec<i16> {
         vec![0_i16; 8_000]
+    }
+
+    #[test]
+    fn input_gain_is_applied_once_and_clipped() {
+        assert_eq!(apply_input_gain(&[100, -100], 1.0), vec![100, -100]);
+        assert_eq!(apply_input_gain(&[100, -100], 2.0), vec![200, -200]);
+        assert_eq!(
+            apply_input_gain(&[20_000, -20_000], 2.0),
+            vec![32_767, -32_768]
+        );
     }
 
     #[tokio::test]

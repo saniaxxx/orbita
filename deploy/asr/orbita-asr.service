@@ -2,9 +2,9 @@
 Description=orbita-asr: Rust GigaAM v4 streaming ASR (:8006)
 After=network-online.target
 Wants=network-online.target
-# PREPARED, NOT INSTALLED. Do not enable until the VAD gate is accepted
-# (see deploy/asr/README.md): the Rust port currently has energy VAD only,
-# not qsg's TEN VAD + energy gate.
+# PREPARED, NOT INSTALLED. TEN VAD + energy gate are ported and have passed
+# L2/L3 replay (see deploy/asr/README.md); enabling on :8006 is still the
+# owner's decision, and a live station (L4) check is outstanding.
 Conflicts=qsg-asr.service
 
 [Service]
@@ -13,16 +13,22 @@ WorkingDirectory=/opt/orbita/asr
 Environment=HOST=0.0.0.0
 Environment=PORT=8006
 Environment=ENGINE=gigaam
-Environment=VAD=energy
+Environment=VAD=ten
+# Same native library the live qsg-asr uses; libc++1 must be installed.
+# The file is not vendored in this repository.
+Environment=TEN_VAD_LIB=/opt/qsg/venv/lib/python3.13/site-packages/ten_vad/lib/Linux/x64/libten_vad.so
 Environment=GIGAAM_MODEL=v4_e2e_rnnt
 Environment=GIGAAM_QUANTIZATION=int8
 Environment=GIGAAM_DEVICE=cpu
 Environment=GIGAAM_MODEL_DIR=/opt/orbita/models/gigaam-v4-onnx
 Environment=ASR_THREADS=3
+# Gain once in the streaming path (before VAD), like qsg; no second gain.
 Environment=INPUT_GAIN=30
-# Calibrated on Golos audio, not on the station microphone. Recalibrate
-# before any production switch; see deploy/asr/README.md.
-Environment=VAD_THRESHOLD=0.0002
+Environment=RECOGNIZE_GAIN=1
+# Match qsg-asr: TEN VAD threshold, EOU/min speech, and the energy gate.
+Environment=VAD_THRESHOLD=0.3
+Environment=VAD_ENERGY_GATE_RATIO=0.3
+Environment=VAD_ENERGY_GATE_MAX_RMS=900
 Environment=VAD_MIN_SILENCE_DURATION=0.6
 Environment=VAD_MIN_SPEECH_DURATION=1.5
 Environment=VAD_MAX_SPEECH_DURATION=8
