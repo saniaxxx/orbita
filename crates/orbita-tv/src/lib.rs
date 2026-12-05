@@ -218,7 +218,14 @@ impl TvServer {
                 Err(error) => return format!("{}: не включился ({error})", device.name()),
             };
             match link.set_power(true).await {
-                Ok(state) => format!("{}: {}", device.name(), state.summary()),
+                Ok(state) if state.is_on == Some(true) => {
+                    format!("{}: {}", device.name(), state.summary())
+                }
+                Ok(state) => format!(
+                    "{}: не удалось включить ({})",
+                    device.name(),
+                    state.summary()
+                ),
                 Err(error) => format!("{}: ошибка включения ({error})", device.name()),
             }
         } else {
@@ -229,7 +236,14 @@ impl TvServer {
                 }
             };
             match link.set_power(false).await {
-                Ok(state) => format!("{}: {}", device.name(), state.summary()),
+                Ok(state) if state.is_on == Some(false) => {
+                    format!("{}: {}", device.name(), state.summary())
+                }
+                Ok(state) => format!(
+                    "{}: не удалось выключить ({})",
+                    device.name(),
+                    state.summary()
+                ),
                 Err(error) => format!("{}: ошибка выключения ({error})", device.name()),
             }
         }

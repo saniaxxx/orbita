@@ -273,6 +273,8 @@ llama — `/root/backup-llama-np-20261118/` на CT 100, конфиг OpenClaw �
   pairing завершён, `orbita-tv` принял клиентский сертификат. Проверка:
   `state` → «включён, громкость 25 из 100, Jellyfin, TCL Smart TV Pro»;
   голосом через адаптер — «гостиная: включён, TCL Smart TV Pro».
+  Выключение проверено: `power(on=false)` → «гостиная: выключен…», затем
+  `state` — таймаут (телевизор ушёл в standby).
   Сертификат/ключ лежат в `/etc/orbita/tv/tcl_gostinaya/` и переживают
   рестарт; код pairing не сохраняется.
 - Sber (детская) работает по ADB: `state` и `power` отвечают, голосом
