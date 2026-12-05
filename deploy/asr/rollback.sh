@@ -21,7 +21,7 @@ readonly UNIT_DST=/etc/systemd/system/orbita-asr.service
 readonly DROPIN_DIR=/etc/systemd/system/orbita-asr.service.d
 readonly QSG_DROPIN_DIR=/etc/systemd/system/qsg-asr.service.d
 readonly LAST_POINTER=/root/orbita-asr-cutover.last
-readonly PYTHON=${PYTHON:-python3}
+readonly VERIFY_WS=${VERIFY_WS:-/usr/local/bin/orbita-asr-verify}
 
 BACKUP_DIR=${BACKUP_DIR:-}
 QUIET=0
@@ -143,8 +143,8 @@ curl -fsS --max-time 3 "http://127.0.0.1:${PORT}/health" 2>/dev/null \
   || warn "qsg-asr did not answer /health; port check passed"
 
 if [ "$SKIP_WS" -eq 0 ]; then
-  if command -v "$PYTHON" >/dev/null 2>&1 && [ -f "$SCRIPT_DIR/verify-ws.py" ]; then
-    if ! "$PYTHON" "$SCRIPT_DIR/verify-ws.py" \
+  if [ -x "$VERIFY_WS" ]; then
+    if ! "$VERIFY_WS" \
            --url "ws://127.0.0.1:${PORT}/" --silence-seconds 1 \
            --allow-no-transcript >/tmp/orbita-asr-rollback-ws.log 2>&1; then
       warn "qsg-asr WebSocket handshake check failed; see /tmp/orbita-asr-rollback-ws.log"
@@ -153,7 +153,7 @@ if [ "$SKIP_WS" -eq 0 ]; then
       rm -f /tmp/orbita-asr-rollback-ws.log
     fi
   else
-    warn "verify-ws.py or $PYTHON unavailable; skipped WS check"
+    warn "$VERIFY_WS unavailable; skipped WS check"
   fi
 fi
 

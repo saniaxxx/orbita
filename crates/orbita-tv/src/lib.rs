@@ -5,6 +5,7 @@
 //! Pairing is an operator step; the server only uses the client certificate
 //! issued for a TV.
 
+pub mod adb;
 pub mod config;
 pub mod proto;
 pub mod protocol;
@@ -23,7 +24,7 @@ use rmcp::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use tokio::{process::Command, sync::Mutex};
+use tokio::sync::Mutex;
 
 use crate::config::{TvConfig, TvDevice};
 use crate::protocol::TvLink;
@@ -63,31 +64,9 @@ impl TvServer {
             .ok_or_else(|| format!("нет блокировки для {}", device.id))
     }
 
-    /// Run the deterministic ADB helper (`deploy/tv/tv-adb.py`) for a TV that
-    /// has no Remote v2/Cast control. The helper owns the ADB-specific UI
-    /// logic; this server only exposes it as MCP tools.
+    /// Drive a TV that has no Remote v2/Cast control over ADB.
     async fn run_adb(&self, device: &TvDevice, args: &[&str]) -> Result<String, String> {
-        let script =
-            std::env::var("TV_ADB_SCRIPT").unwrap_or_else(|_| "/opt/orbita/bin/tv-adb.py".into());
-        let adb = std::env::var("TV_ADB_BIN").unwrap_or_else(|_| "adb".into());
-        let serial = format!("{}:{}", device.host, device.adb_port);
-        let mut command = Command::new(script);
-        command.env("TV_ADB", serial).env("ADB", adb).args(args);
-        if let Some(mac) = &device.mac {
-            command.env("TV_MAC", mac);
-        }
-        let output = command
-            .output()
-            .await
-            .map_err(|error| format!("ADB helper {}: {error}", device.id))?;
-        if !output.status.success() {
-            return Err(format!(
-                "ADB helper {}: {}",
-                device.id,
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        adb::run(device, args).await
     }
 }
 

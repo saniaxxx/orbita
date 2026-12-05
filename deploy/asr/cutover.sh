@@ -15,7 +15,7 @@
 # Environment:
 #   ASR_TEST_WAV   mono 16-bit 16 kHz WAV used for the WS speech check
 #   ASR_TEST_TEXT  expected substring in the final transcript
-#   PYTHON         interpreter for verify-ws.py (default python3)
+#   VERIFY_WS      orbita-asr-verify binary (default /usr/local/bin/orbita-asr-verify)
 #   MODEL_DIR      model directory (default /opt/orbita/models/gigaam-v4-onnx)
 #   TEN_VAD_LIB    TEN VAD library path (default /opt/orbita/lib/libten_vad.so)
 #   TEN_VAD_SHA256 expected TEN VAD library hash (pinned tarball only)
@@ -38,7 +38,7 @@ readonly DROPIN_SRC="$SCRIPT_DIR/systemd/orbita-asr.service.d/10-ten-vad.conf"
 readonly UNIT_DST=/etc/systemd/system/orbita-asr.service
 readonly DROPIN_DIR=/etc/systemd/system/orbita-asr.service.d
 readonly QSG_DROPIN_DIR=/etc/systemd/system/qsg-asr.service.d
-readonly PYTHON=${PYTHON:-python3}
+readonly VERIFY_WS=${VERIFY_WS:-/usr/local/bin/orbita-asr-verify}
 
 PREFLIGHT_PORT=8016
 BACKUP_DIR=${BACKUP_DIR:-}
@@ -91,8 +91,7 @@ done
 [ -x "$BIN" ] || die "$BIN is missing or not executable (build and install orbita-asr first)"
 [ -f "$UNIT_SRC" ] || die "missing $UNIT_SRC"
 [ -f "$DROPIN_SRC" ] || die "missing $DROPIN_SRC"
-[ -x "$PYTHON" ] || command -v "$PYTHON" >/dev/null 2>&1 || die "$PYTHON not found"
-[ -f "$SCRIPT_DIR/verify-ws.py" ] || die "missing verify-ws.py"
+[ -x "$VERIFY_WS" ] || die "$VERIFY_WS not found (build with: cargo build --release -p orbita-asr --bin orbita-asr-verify --no-default-features)"
 
 cleanup_preflight() {
   if [ -n "${PREFLIGHT_PID:-}" ] && kill -0 "$PREFLIGHT_PID" 2>/dev/null; then
@@ -238,7 +237,7 @@ run_ws_check() {
     args+=(--silence-seconds 1 --allow-no-transcript)
     warn "$label: ASR_TEST_WAV is not set; only the WS handshake/config is checked"
   fi
-  "$PYTHON" "$SCRIPT_DIR/verify-ws.py" "${args[@]}"
+  "$VERIFY_WS" "${args[@]}"
 }
 
 backup_qsg() {

@@ -70,7 +70,7 @@ sudo env PORT=8016 \
 curl -fsS http://127.0.0.1:8016/health
 # expect: {"status":"ok","service":"asr",...,"vad":"ten"}
 
-python3 verify-ws.py --url ws://127.0.0.1:8016/ \
+orbita-asr-verify --url ws://127.0.0.1:8016/ \
   --wav /tmp/asr-test-16k.wav --expect "Алиса"
 
 # Stop the test instance before touching :8006.

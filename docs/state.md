@@ -238,9 +238,28 @@ llama — `/root/backup-llama-np-20261118/` на CT 100, конфиг OpenClaw �
 - Станция ещё не проверялась; следующий шаг — голосовой ход владельца.
 - Legacy OpenClaw cleanup (`deploy/openclaw/station-sessions-cleanup.py`,
   unit/timer) удалён 05.12.2026.
-- Остаются Python-файлы вне Hermes: `deploy/tv/tv-adb.py` (runtime ADB для
-  Sber TV, вызывается из `orbita-tv`) и `deploy/asr/verify-ws.py` (helper
-  cutover/rollback).
+- Python-кода в репозитории больше нет: `tv-adb.py` и `verify-ws.py`
+  портированы в Rust (см. §2f), TypeScript также отсутствует.
+
+## 2f. Последний Python → Rust (05.12.2026, L2 + L3 smoke)
+
+- `deploy/tv/tv-adb.py` портирован в `crates/orbita-tv/src/adb.rs`:
+  `adb -s … shell`, `uiautomator dump` + XML, bounds/тапы, power/volume/key,
+  VK-поиск и Wake-on-LAN. `orbita-tv` больше не запускает Python-скрипт;
+  переменная `TV_ADB_SCRIPT` не используется.
+- `deploy/asr/verify-ws.py` заменён бинарём `orbita-asr-verify`
+  (`crates/orbita-asr/src/bin/verify_ws.rs`): WebSocket handshake, JSON
+  config, PCM16 16 кГц кадры, проверка `end_of_utt`/текста. `cutover.sh` и
+  `rollback.sh` используют `VERIFY_WS` (по умолчанию
+  `/usr/local/bin/orbita-asr-verify`).
+- Проверки: `cargo test -p orbita-tv` — 13 тестов; тесты
+  `orbita-asr` (lib/bins, без gigaam) — 29 + 3; `fmt`/`clippy` для
+  затронутых пакетов зелёные. `orbita-asr-verify` на CT111 прошёл
+  handshake с живым `:8006` (`WS_OK`). `orbita-tv` пересобран и
+  перезапущен на CT111, `/health` — ok. Живой ADB-путь не проверялся:
+  в `/etc/orbita/tv.json` Sber сейчас `protocol=cast`, `adb devices` пуст;
+  это L2-порт, не L3.
+- Python/TypeScript файлов в `git ls-files` не осталось.
 
 ## 3. Что работает
 
@@ -257,7 +276,7 @@ llama — `/root/backup-llama-np-20261118/` на CT 100, конфиг OpenClaw �
   louder/quiter/set-level, 3 таймера, напоминание, пустой шаг. Уровень L3:
   стенд, эмулятор станции, живая станция не задействована (08.11.2026).
 - **TV**: `orbita-tv` MCP, `devices=2`; TCL — Remote v2, Sber — ADB через
-  `tv-adb.py`; 10 MCP-инструментов у агента.
+  Rust-модуль `orbita_tv::adb`; 10 MCP-инструментов у агента.
 - **TV-скилл**: «включи мультик …» → VK search/play через ADB, по умолчанию
   детская; питание/громкость через ADB.
 - **Дом**: wb-rules владеет safety/сценами; свет Wiren Board. `orbita-home-mcp`
@@ -744,5 +763,4 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Для текущего TV-стека: `cargo test -p orbita-tv -p orbita-agent`,
-`deploy/tv/tv-adb.py state` на CT 101.
+Для текущего TV-стека: `cargo test -p orbita-tv -p orbita-agent`.

@@ -16,7 +16,9 @@ axum.workspace = true
 orbita-core = { path = "../orbita-core" }
 orbita-mcp-http = { path = "../orbita-mcp-http" }
 prost.workspace = true
+regex.workspace = true
 rmcp.workspace = true
+roxmltree = "0.20"
 rustls.workspace = true
 rustls-pemfile.workspace = true
 schemars.workspace = true
