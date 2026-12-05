@@ -4,27 +4,49 @@
 Целевая архитектура — `docs/spec.md`, план перехода — `docs/plan.md`.
 История и старые замеры — в git-истории.
 
-## Актуально на 03.12.2026
+## Актуально на 04.12.2026
 
-- Прод — PVE `192.168.250.10`: CT106 `orbita-ai` `.102`, CT107 `orbita-hub`
-  `.103`, CT109 `orbita-brain` `.105`, CT110 `orbita-hermes` `.106`.
-- Голос: станция → quasar (`:31120`) → `orbita-station-adapter` (`:8081`) →
+- Прод — PVE `192.168.250.10`: CT106 `orbita-llm` `.102` (только llama+GPU),
+  CT111 `orbita-rust` `.105` (все Rust-сервисы), CT103 NPM `.149`
+  (TLS/reverse-proxy для доменов станции), CT110 `orbita-hermes` `.106`
+  (Hermes). CT107 `orbita-hub` удалён 05.12.2026.
+- Rust-контейнер: `orbita-asr` `:8006`, `alisa-rs-cpu` `:9172`,
+  `orbita-station-adapter` `:8081`, `orbita-home-mcp` `:8897`,
+  `orbita-tv` `:8898`, `orbita-mcp-search` `:8899`,
+  `orbita-dashboard` `:8901` — всё на CPU, GPU не занимает. Старый CT109
+  и дубли сервисов на CT106/CT107 остановлены; CT109 удалён.
+- Голос: станция → quasar (`:31120`) → adapter (`:8081`) →
   `hermes-voice-bridge` (`:8082`) → Hermes gateway (WebSocket JSON-RPC) →
   llama.cpp 64k (`:8090`) → Rust TTS (`:9172`, Ogg Opus) → станция.
-  OpenClaw удалён из CT109; Hermes gateway работает как
-  `hermes-gateway.service` в CT110. Старый OpenAI-совместимый
-  `/v1/chat/completions` больше не используется: адаптер вызывает
-  `POST /turn` моста, мост держит нативные `session.create`/`session.resume`,
-  `prompt.submit`, `message.delta`, `message.complete`.
-- TTS: Rust-сервис `orbita-tts-piper`, голос `ru_RU-alisa-medium`, ONNX Runtime
-  CPU, `0.0.0.0:9172`, только Ogg Opus 48 кГц. Python-Alisa (`:9171`/`:10200`)
-  и `/opt/tts` удалены. Замер L2: тёплый синтез 0.10–0.11 с; голосовой ход
-  через новый мост 4.6–6.3 с на тёплом стеке, первый ход после простоя
-  дольше. Живая станция после переключения не перепроверялась.
-- STT: Rust `orbita-asr` (`:8006`), GigaAM-v4 e2e int8 + TEN VAD, CPU/ORT;
-  Python `qsg-asr` остановлен и disabled. L4 на живой станции пройден
-  04.12.2026; backup и откат — см. §4c. quasar остаётся TypeScript, Hermes —
-  Python, поэтому «весь код на Rust» пока не достигнут.
+  quasar смотрит на `.105:8006`/`.105:9172`/`.105:8081`; Hermes — на
+  llama `.102:8090`.
+- TTS: Rust `orbita-tts-piper`, голос `ru_RU-alisa-medium`, ONNX Runtime CPU,
+  `0.0.0.0:9172`, только Ogg Opus 48 кГц. Python-Alisa удалена. Тёплый
+  синтез 0.10–0.17 с; L4 на живой станции пройден 04.12.2026.
+- STT: Rust `orbita-asr`, GigaAM-v4 e2e int8 + TEN VAD, CPU/ORT. Python
+  `qsg-asr` остановлен и disabled. L4 на живой станции пройден 04.12.2026;
+  backup и откат — см. §4c. quasar теперь Rust, Hermes — Python, поэтому
+  «весь код на Rust» пока не достигнут.
+
+## NPM + Rust-quasar (05.12.2026, L4)
+
+- Станция ходит на Yandex-домены через NPM `192.168.250.149`; 31 домен
+  в `/etc/hosts` заменён на `.149`, 6 alternate-имён без сертификатов
+  оставлены на `.103` (исторический fallback, CT107 уже удалён).
+- NPM: 30+ proxy hosts, Custom SSL из
+  `/opt/https-proxy/generated/certs/yandex/`, upstream Rust-quasar
+  `.105:31120`, path rewrite `/$host$request_uri`, WebSocket включён.
+  Важно: advanced-конфиг использует `http://$server:$port`, иначе смена
+  upstream в UI не работает.
+- Rust-quasar (`orbita-quasar`) — production на `.105:31120/:31121`;
+  glagol RSA-сертификат и station config перенесены из TS-БД, ECDSA
+  станцией не принимался. L4: boot, `get_sync_info`, `device_list`,
+  WebSocket `uni.ws` и голосовой ход прошли.
+- TS-quasar и SearXNG на CT107 остановлены; CT107 удалён 05.12.2026.
+  `orbita-mcp-search` пока без upstream; Rust-аналог поиска в работе.
+- Backup NPM LXC: `/var/lib/vz/dump/vzdump-lxc-103-2026_12_05-11_52_21.tar.zst`;
+  файловый backup `/root/npm-backup-20261205`. Rollback станции:
+  `/etc/hosts.orbita-backup-before-npm2` → reboot; NPM-хосты остаются.
 
 ## 1. Куда идём
 
@@ -79,9 +101,10 @@ llama — `/root/backup-llama-np-20261118/` на CT 100, конфиг OpenClaw �
 
 | CT | Имя | IP | Ресурсы | Что |
 |---|---|---|---|---|
-| 106 | `orbita-ai` | `.102` | 3 / 8 GiB | llama.cpp + Qwen3.5-9B Q4_K_M (:8090), `orbita-asr` GigaAM-v4 (:8006, CPU), `alisa-rs-cpu` TTS (:9172, CPU) |
-| 107 | `orbita-hub` | `.103` | 3 / 3 GiB | home-MCP :8897, TV :8898, search :8899, quasar :31120/:31121, dashboard :8901, SearXNG :8888, nginx TLS :443 |
-| 109 | `orbita-brain` | `.105` | 3 / 4 GiB | OpenClaw 2026.11.1 (:18789, агент `orbita`), station-adapter :8081 |
+| 106 | `orbita-llm` | `.102` | 3 / 10 GiB | только llama.cpp + Qwen3.5-9B Q4_K_M (:8090), GPU Tesla P4 |
+| 111 | `orbita-rust` | `.105` | 3 / 6 GiB | все Rust: ASR :8006, TTS :9172, adapter :8081, home-MCP :8897, TV :8898, search :8899, dashboard :8901; CPU |
+| 103 | `nginxproxymanager` | `.149` | 1 / 256 MiB | NPM: TLS/SNI для доменов станции, 30+ proxy hosts → Rust-quasar `.105:31120` |
+| 110 | `orbita-hermes` | `.106` | 2 / 4 GiB | Hermes gateway + `hermes-voice-bridge` :8082 |
 
 - Модель лежит на хосте `/srv/models/qwen35/`, в CT — `/models` (ro).
   Замер P4: декод 21,9–22,0 ток/с, prompt eval 92–150 ток/с, VRAM

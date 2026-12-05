@@ -553,6 +553,23 @@ OpenClaw → orbita-home-mcp (orbita-hub) → MQTT Wiren Board → устрой�
   Исторический energy VAD остаётся fallback и паритетом не является. CUDA,
   true streaming и L4 на живой станции в этот шаг не входят; `ort`
   2.0.0-rc.10 грузит opset 20/IR 10.
+- **D-32. Разделение контейнеров по ролям (04.12.2026, L4).**
+  CT106 `orbita-llm` `.102` — только llama.cpp и GPU, чтобы LLM можно было
+  заменить отдельным контейнером. CT111 `orbita-rust` `.105` — все Rust-
+  сервисы: ASR (`:8006`), TTS (`:9172`), station-adapter (`:8081`),
+  home-MCP (`:8897`), TV (`:8898`), search (`:8899`), dashboard (`:8901`);
+  всё на CPU. CT110 `orbita-hermes` `.106` — Hermes gateway и native voice
+  bridge. CT107 `orbita-hub` `.103` — quasar, nginx, SearXNG. quasar ходит
+  на `.105`, Hermes — на llama `.102:8090`; старый CT109 удалён.
+
+- **D-33. NPM и Rust-quasar вместо CT107 (05.12.2026, L4).**
+  TLS/reverse-proxy для Yandex-доменов станции — Nginx Proxy Manager
+  (`192.168.250.149`), upstream Rust-quasar `192.168.250.105:31120`.
+  Rust-quasar заменил TS-quasar на `:31120/:31121`; glagol-сертификат —
+  RSA из прежней TS-БД (ECDSA станция не приняла). CT107 удалён;
+  SearXNG остановлен, `orbita-mcp-search` ждёт Rust-аналог поиска.
+  NPM advanced-конфиг обязан использовать `$server:$port`, чтобы смена
+  upstream не требовала правки каждого хоста.
 
 ## 11. Не входит в эту спеку
 
