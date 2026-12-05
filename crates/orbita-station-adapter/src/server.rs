@@ -33,6 +33,7 @@ use tracing::{info, warn};
 
 use crate::core::Core;
 use crate::home::{HomeFastPath, HomeOutcome};
+use crate::nas::{self, Confirmation, NasConfirmations, NasController, NasIntent};
 use crate::schedule::{Commitment, Notifier, Scheduler, choose_delivery, split_channel};
 use crate::sessions::StationSessions;
 use crate::speech;
@@ -81,6 +82,10 @@ pub struct AppState {
     /// Fast path for common home commands (D-27); `None` disables it and
     /// every turn goes to the core.
     pub home: Option<Arc<HomeFastPath>>,
+    /// Voice control of the NAS; `None` leaves NAS phrases to the core.
+    pub nas: Option<Arc<NasController>>,
+    /// Armed «выключи NAS» confirmations by conversation (`session_key`).
+    pub nas_confirm: NasConfirmations,
 }
 
 impl AppState {
@@ -96,6 +101,8 @@ impl AppState {
             stream_replies: false,
             sessions: StationSessions::default(),
             home: None,
+            nas: None,
+            nas_confirm: NasConfirmations::default(),
         }
     }
 }
@@ -401,6 +408,12 @@ async fn turn_in_session(
         return result;
     }
 
+    // NAS power and status (D-25): WoL, TCP probe and SSH poweroff.
+    if let Some(result) = nas_turn(state, &event, false).await {
+        log_turn(&event, &result, started);
+        return result;
+    }
+
     let (outcome, first) = match early {
         Some(early) => core_streaming(state, &event, &early, started).await,
         None => (state.core.turn(&event).await, None),
@@ -464,6 +477,9 @@ async fn turn_in_session(
 /// scheduler job, no MQTT command and no core call.
 async fn dry_run_turn(state: &AppState, event: &InboundEvent) -> TurnResult {
     if let Some(result) = home_turn(state, event, true).await {
+        return result;
+    }
+    if let Some(result) = nas_turn(state, event, true).await {
         return result;
     }
     let text = if orbita_intents::volume(&event.text).is_some() {
@@ -540,6 +556,114 @@ async fn home_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Opt
             );
             None
         }
+    }
+}
+
+/// NAS voice control: status, Wake-on-LAN and a confirmed poweroff. `None`
+/// means the phrase is not a NAS intent or the feature is not configured.
+/// `dry_run` returns the same plan without touching the network (D-29).
+async fn nas_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Option<TurnResult> {
+    let nas = state.nas.as_ref()?;
+    let now = Instant::now();
+
+    if dry_run {
+        if state.nas_confirm.is_pending(&event.session_key, now)
+            && let Some(confirmation) = nas::parse_confirmation(&event.text)
+        {
+            info!("NAS confirmation dry run");
+            let text = match confirmation {
+                Confirmation::Yes => "Проверка: выключила бы NAS.",
+                Confirmation::No => "Проверка: отменила бы выключение NAS.",
+            };
+            return Some(nas_result(text, "nas_dry_run", false));
+        }
+        let intent = nas::parse_intent(&event.text)?;
+        info!(intent = intent.as_str(), "NAS dry run");
+        return Some(nas_result(intent.dry_run_reply(), "nas_dry_run", false));
+    }
+
+    // An armed confirmation claims «да/нет» before the usual core path.
+    if state.nas_confirm.is_pending(&event.session_key, now)
+        && let Some(confirmation) = nas::parse_confirmation(&event.text)
+    {
+        let text = match confirmation {
+            Confirmation::No => {
+                state.nas_confirm.cancel(&event.session_key);
+                info!("NAS poweroff cancelled");
+                "Отменяю выключение NAS."
+            }
+            Confirmation::Yes => {
+                // `is_pending` above checked freshness; `consume` repeats the
+                // check and removes the entry under one lock.
+                if !state.nas_confirm.consume(&event.session_key, now) {
+                    return None;
+                }
+                info!("NAS poweroff confirmed");
+                match nas.power_off().await {
+                    Ok(()) => "Выключаю NAS.",
+                    Err(error) => {
+                        warn!(error = format!("{error:#}"), "NAS poweroff failed");
+                        "Не получилось выключить NAS."
+                    }
+                }
+            }
+        };
+        return Some(nas_result(text, "nas_confirm", false));
+    }
+
+    let intent = nas::parse_intent(&event.text)?;
+    info!(intent = intent.as_str(), "NAS intent");
+    match intent {
+        NasIntent::Status => {
+            let online = nas.status().await;
+            let text = if online {
+                "NAS включён."
+            } else {
+                "NAS выключен."
+            };
+            Some(nas_result(text, "nas_intent", false))
+        }
+        NasIntent::PowerOn => {
+            state.nas_confirm.cancel(&event.session_key);
+            match nas.power_on().await {
+                Ok(()) => Some(nas_result(
+                    "Включаю NAS, обычно около 20 секунд.",
+                    "nas_intent",
+                    false,
+                )),
+                Err(error) => {
+                    warn!(error = format!("{error:#}"), "NAS Wake-on-LAN failed");
+                    Some(nas_result(
+                        "Не получилось включить NAS.",
+                        "nas_intent",
+                        false,
+                    ))
+                }
+            }
+        }
+        NasIntent::PowerOff => {
+            if !nas.status().await {
+                state.nas_confirm.cancel(&event.session_key);
+                return Some(nas_result("NAS уже выключен.", "nas_intent", false));
+            }
+            state.nas_confirm.arm(&event.session_key, now);
+            info!("NAS poweroff confirmation requested");
+            Some(nas_result(
+                "Выключить NAS? Скажи „да, выключи NAS“.",
+                "nas_intent",
+                true,
+            ))
+        }
+    }
+}
+
+fn nas_result(text: &str, route: &'static str, should_listen: bool) -> TurnResult {
+    TurnResult {
+        text: text.to_owned(),
+        directives: Vec::new(),
+        route,
+        first_part_ms: None,
+        should_listen,
     }
 }
 

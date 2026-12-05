@@ -2,7 +2,10 @@
 //! against a fake Gateway. The `prepare` map is the real one captured from
 //! TS quasar.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -11,8 +14,8 @@ use axum::{Json, Router, http::HeaderMap, routing::post};
 use futures_util::{SinkExt, StreamExt};
 use orbita_contracts::{DeviceAction, InboundEvent};
 use orbita_station_adapter::{
-    AppState, Core, CoreTurn, HomeFastPath, Identity, McpHome, OpenClawConfig, OpenClawCore,
-    build_router,
+    AppState, Core, CoreTurn, HomeFastPath, Identity, McpHome, NasBackend, NasConfig,
+    NasConfirmations, NasController, OpenClawConfig, OpenClawCore, build_router,
     home::{HomeCommandResult, HomeCommands, HomeDevice},
     schedule::{Commitment, Delivery, Notifier, Scheduler},
     server::{EMPTY_REPLY, FALLBACK_REPLY},
@@ -932,4 +935,173 @@ async fn a_closing_question_keeps_the_dialog_open_for_the_answer() {
     let events = core.events.lock().unwrap();
     assert_eq!(events.len(), 2);
     assert_eq!(events[1].text, "да, давай");
+}
+
+// --- NAS voice control -------------------------------------------------------
+
+#[derive(Default)]
+struct FakeNas {
+    online: AtomicBool,
+    status_calls: AtomicUsize,
+    wakes: AtomicUsize,
+    shutdowns: AtomicUsize,
+}
+
+#[async_trait]
+impl NasBackend for FakeNas {
+    async fn status(&self) -> bool {
+        self.status_calls.fetch_add(1, Ordering::SeqCst);
+        self.online.load(Ordering::SeqCst)
+    }
+
+    async fn power_on(&self) -> Result<()> {
+        self.wakes.fetch_add(1, Ordering::SeqCst);
+        self.online.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn power_off(&self) -> Result<()> {
+        self.shutdowns.fetch_add(1, Ordering::SeqCst);
+        self.online.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+async fn serve_nas(core: Arc<FakeCore>, nas: Arc<FakeNas>) -> String {
+    let config = NasConfig::default();
+    let mut state = AppState::new(core, identity(), "fake");
+    state.nas_confirm = NasConfirmations::new(config.confirm_ttl);
+    state.nas = Some(Arc::new(NasController::new(config, nas)));
+    format!("ws://{}/process", serve_state(state).await)
+}
+
+#[tokio::test]
+async fn nas_status_is_answered_without_the_core() {
+    let core = Arc::new(FakeCore::default());
+    let nas = Arc::new(FakeNas::default());
+    let url = serve_nas(core.clone(), nas.clone()).await;
+
+    nas.online.store(false, Ordering::SeqCst);
+    let off = process(&url, None, "статус NAS").await;
+    assert_eq!(off["text"], "NAS выключен.");
+
+    nas.online.store(true, Ordering::SeqCst);
+    let on = process(&url, None, "работает ли NAS").await;
+    assert_eq!(on["text"], "NAS включён.");
+    assert_eq!(nas.status_calls.load(Ordering::SeqCst), 2);
+    assert!(
+        core.events.lock().unwrap().is_empty(),
+        "core must not be called"
+    );
+}
+
+#[tokio::test]
+async fn nas_power_on_sends_wake_on_lan() {
+    let core = Arc::new(FakeCore::default());
+    let nas = Arc::new(FakeNas::default());
+    let url = serve_nas(core.clone(), nas.clone()).await;
+
+    let reply = process(&url, None, "включи NAS").await;
+    assert_eq!(reply["text"], "Включаю NAS, обычно около 20 секунд.");
+    assert!(reply["directives"].as_array().unwrap().is_empty());
+    assert_eq!(nas.wakes.load(Ordering::SeqCst), 1);
+    assert!(nas.online.load(Ordering::SeqCst));
+    assert!(core.events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn nas_power_off_needs_a_spoken_confirmation() {
+    let core = Arc::new(FakeCore::default());
+    let nas = Arc::new(FakeNas::default());
+    nas.online.store(true, Ordering::SeqCst);
+    let url = serve_nas(core.clone(), nas.clone()).await;
+
+    let first = process(&url, None, "выключи NAS").await;
+    assert_eq!(first["text"], "Выключить NAS? Скажи „да, выключи NAS“.");
+    assert_eq!(first["shouldListen"], true);
+    assert_eq!(nas.shutdowns.load(Ordering::SeqCst), 0);
+
+    let second = process(&url, None, "да, выключи NAS").await;
+    assert_eq!(second["text"], "Выключаю NAS.");
+    assert_eq!(nas.shutdowns.load(Ordering::SeqCst), 1);
+    assert!(!nas.online.load(Ordering::SeqCst));
+    assert!(core.events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn nas_power_off_can_be_cancelled() {
+    let core = Arc::new(FakeCore::default());
+    let nas = Arc::new(FakeNas::default());
+    nas.online.store(true, Ordering::SeqCst);
+    let url = serve_nas(core.clone(), nas.clone()).await;
+
+    process(&url, None, "выключи NAS").await;
+    let cancelled = process(&url, None, "нет, не надо").await;
+    assert_eq!(cancelled["text"], "Отменяю выключение NAS.");
+    assert_eq!(nas.shutdowns.load(Ordering::SeqCst), 0);
+
+    // The armed confirmation is gone: a bare «да» reaches the core now.
+    process(&url, None, "да").await;
+    assert_eq!(core.events.lock().unwrap().len(), 1);
+    assert_eq!(nas.shutdowns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn poweroff_of_an_already_off_nas_does_not_arm_anything() {
+    let core = Arc::new(FakeCore::default());
+    let nas = Arc::new(FakeNas::default());
+    let url = serve_nas(core.clone(), nas.clone()).await;
+
+    let reply = process(&url, None, "выключи NAS").await;
+    assert_eq!(reply["text"], "NAS уже выключен.");
+    assert_eq!(nas.shutdowns.load(Ordering::SeqCst), 0);
+    // Nothing was armed: «да» is not a poweroff.
+    process(&url, None, "да").await;
+    assert_eq!(nas.shutdowns.load(Ordering::SeqCst), 0);
+    assert_eq!(core.events.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn nas_dry_run_plans_and_never_touches_the_backend() {
+    let core = Arc::new(FakeCore::default());
+    let nas = Arc::new(FakeNas::default());
+    nas.online.store(true, Ordering::SeqCst);
+    let url = serve_nas(core.clone(), nas.clone()).await;
+
+    for (phrase, expected) in [
+        ("включи NAS", "Проверка: отправила бы Wake-on-LAN для NAS."),
+        (
+            "выключи NAS",
+            "Проверка: спросила бы подтверждение и выключила NAS.",
+        ),
+        ("статус NAS", "Проверка: проверила бы состояние NAS."),
+    ] {
+        let planned = process_with(&url, None, phrase, true).await;
+        assert_eq!(planned["text"], expected, "{phrase}");
+        assert!(planned["directives"].as_array().unwrap().is_empty());
+    }
+    assert_eq!(nas.status_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(nas.wakes.load(Ordering::SeqCst), 0);
+    assert_eq!(nas.shutdowns.load(Ordering::SeqCst), 0);
+    assert!(core.events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn light_phrases_are_not_nas_intents() {
+    let core = Arc::new(FakeCore::default());
+    *core.reply.lock().unwrap() = Some(CoreTurn {
+        text: "Свет включён.".into(),
+        actions: Vec::new(),
+    });
+    let nas = Arc::new(FakeNas::default());
+    let url = serve_nas(core.clone(), nas.clone()).await;
+
+    for phrase in ["включи свет", "выключи свет в детской"] {
+        let reply = process(&url, None, phrase).await;
+        assert_eq!(reply["text"], "Свет включён.", "{phrase}");
+    }
+    assert_eq!(core.events.lock().unwrap().len(), 2);
+    assert_eq!(nas.status_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(nas.wakes.load(Ordering::SeqCst), 0);
+    assert_eq!(nas.shutdowns.load(Ordering::SeqCst), 0);
 }

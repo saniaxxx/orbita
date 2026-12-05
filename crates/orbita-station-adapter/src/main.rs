@@ -19,13 +19,17 @@
 //! - `HOME_MCP_URL` (e.g. `http://192.168.250.103:8897/mcp`), optional
 //!   `HOME_MCP_TOKEN` and `HOME_DEVICES_TTL_SECS` (default 60) — fast path for
 //!   lights (D-27). Without the URL every turn goes to the core.
+//! - `NAS_ENABLED` (default true) and the NAS block: `NAS_HOST`, `NAS_MAC`,
+//!   `NAS_BROADCAST`, `NAS_WOL_PORT`, `NAS_SSH_USER`, `NAS_SSH_KEY`,
+//!   `NAS_PROXMOX_PORT`, `NAS_CONFIRM_TTL_SECS` — voice control of the Proxmox
+//!   box (WoWLAN, TCP status, SSH poweroff); see [`orbita_station_adapter::nas`].
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use orbita_station_adapter::{
-    AppState, Core, HermesConfig, HermesCore, HomeFastPath, Identity, McpHome, OpenClawConfig,
-    OpenClawCore, build_router,
+    AppState, Core, HermesConfig, HermesCore, HomeFastPath, Identity, McpHome, NasConfig,
+    NasConfirmations, NasController, OpenClawConfig, OpenClawCore, build_router,
     schedule::{OpenClawCliScheduler, QuasarNotifier, Scheduler},
 };
 
@@ -109,9 +113,15 @@ async fn main() -> Result<()> {
             Duration::from_secs(ttl),
         )));
     }
+    if orbita_core::env_bool("NAS_ENABLED", true).map_err(anyhow::Error::msg)? {
+        let config = NasConfig::from_env()?;
+        state.nas_confirm = NasConfirmations::new(config.confirm_ttl);
+        state.nas = Some(Arc::new(NasController::system(config)));
+    }
     tracing::info!(
         scheduling = state.scheduler.is_some(),
         home = state.home.is_some(),
+        nas = state.nas.is_some(),
         push = state.notifier.is_some(),
         telegram = state.telegram_chat.is_some(),
         stream = state.stream_replies,

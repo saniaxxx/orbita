@@ -144,6 +144,33 @@ llama — `/root/backup-llama-np-20261118/` на CT 100, конфиг OpenClaw �
   `wb-mr6cv3_93_k2`, комната гостиная), ответ «Включаю свет.», синтез
   0,8 с; от активации до синтеза ~2,4 с. LLM не вызывалась.
 
+## 2b. Голосовое управление NAS (05.12.2026, L2, production не включён)
+
+- `orbita-station-adapter` (`crates/orbita-station-adapter/src/nas.rs`) разбирает
+  «включи/запусти/подними NAS», «выключи/отключи/погаси NAS» и «статус/работает
+  ли/включён ли NAS» до ядра; «включи свет» сюда не попадает.
+- Status — TCP-connect к Proxmox `:8006` (timeout/refused = выключен),
+  power-on — WoL magic packet (6×`ff` + 16×MAC) на `192.168.250.255:9`,
+  power-off — `ssh -i /root/.ssh/nas_ed25519 root@192.168.250.20
+  'sync; systemctl poweroff'` (BatchMode, `accept-new`, timeout; обрыв SSH
+  после команды считается успехом).
+- Первый «выключи NAS» отвечает «Выключить NAS? Скажи „да, выключи NAS“.»;
+  pending хранится в `AppState` по `session_key` с TTL 30 с. «да/подтверждаю/
+  выключи» → poweroff, «нет/отмена» → отмена; для уже выключенного — «NAS уже
+  выключен.».
+- `dry_run` возвращает только план, без сети. Логи: route `nas_intent`,
+  `nas_dry_run`, `nas_confirm`.
+- Env: `NAS_ENABLED` (default true), `NAS_HOST`, `NAS_MAC`, `NAS_BROADCAST`,
+  `NAS_WOL_PORT`, `NAS_SSH_USER`, `NAS_SSH_KEY`, `NAS_PROXMOX_PORT`,
+  `NAS_CONFIRM_TTL_SECS`; drop-in —
+  `deploy/systemd/orbita-station-adapter.service.d/30-nas.conf`.
+- Уровень L2: unit + integration с fake backend (байты packet, status,
+  confirm/expiry/cancel, `dry_run`, чужие фразы, отсутствие ключа). Реальные
+  WoL/SSH на NAS не выполнялись, production не перезапускался. Poweroff
+  заработает после добавления pubkey `orbita-nas` в
+  `/root/.ssh/authorized_keys` на NAS и при условии, что сервис адаптера
+  читает `/root/.ssh/nas_ed25519`.
+
 ## 3. Что работает
 
 - **LLM**: локальный OpenAI-совместимый endpoint, `qwen3.5-9b-q4km`.

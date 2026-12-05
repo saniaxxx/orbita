@@ -570,6 +570,16 @@ OpenClaw → orbita-home-mcp (orbita-hub) → MQTT Wiren Board → устрой�
   SearXNG остановлен, `orbita-mcp-search` ждёт Rust-аналог поиска.
   NPM advanced-конфиг обязан использовать `$server:$port`, чтобы смена
   upstream не требовала правки каждого хоста.
+- **D-34. NAS — детерминированный intent станционного адаптера (05.12.2026,
+  L2).** «включи/запусти/подними NAS», «выключи/отключи/погаси NAS» и
+  «статус/работает ли/включён ли NAS» разбирает `orbita-station-adapter` без
+  LLM. Status — TCP-connect к Proxmox `:8006` (timeout/refused = выключен);
+  power-on — WoL magic packet на broadcast; power-off — SSH
+  `sync; systemctl poweroff` с `BatchMode=yes` после голосового
+  подтверждения (TTL 30 с, pending по `session_key`). `dry_run` возвращает
+  только план и не трогает сеть. NAS — инфраструктура, не home-MCP: у адаптера
+  отдельный контроллер, ключ и конфиг `NAS_*`; для poweroff pubkey должен
+  лежать в `/root/.ssh/authorized_keys` на NAS.
 
 ## 11. Не входит в эту спеку
 
