@@ -1671,7 +1671,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-agent"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1694,7 +1694,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-asr"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1714,7 +1714,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1727,7 +1727,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-contracts"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1736,7 +1736,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "tracing",
  "tracing-subscriber",
@@ -1744,7 +1744,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-dashboard"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1761,7 +1761,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-glagol"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1779,7 +1779,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-home"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1794,7 +1794,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-home-mcp"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1812,7 +1812,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-intents"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "regex",
@@ -1820,7 +1820,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-mcp-client"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1833,7 +1833,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-mcp-http"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "rmcp",
@@ -1844,7 +1844,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-mcp-search"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1861,7 +1861,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-processor"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1882,7 +1882,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-proto"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "prost 0.14.4",
  "prost-build",
@@ -1892,7 +1892,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-quasar"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1923,7 +1923,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-station-adapter"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1946,7 +1946,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-station-sim"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1965,7 +1965,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-tts"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1984,7 +1984,7 @@ dependencies = [
 
 [[package]]
 name = "orbita-tv"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "axum",
