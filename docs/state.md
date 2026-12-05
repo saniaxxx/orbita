@@ -256,10 +256,31 @@ llama — `/root/backup-llama-np-20261118/` на CT 100, конфиг OpenClaw �
   `orbita-asr` (lib/bins, без gigaam) — 29 + 3; `fmt`/`clippy` для
   затронутых пакетов зелёные. `orbita-asr-verify` на CT111 прошёл
   handshake с живым `:8006` (`WS_OK`). `orbita-tv` пересобран и
-  перезапущен на CT111, `/health` — ok. Живой ADB-путь не проверялся:
-  в `/etc/orbita/tv.json` Sber сейчас `protocol=cast`, `adb devices` пуст;
-  это L2-порт, не L3.
+  перезапущен на CT111, `/health` — ok; живой TV-путь проверен в §2g.
 - Python/TypeScript файлов в `git ls-files` не осталось.
+
+## 2g. TV: быстрый путь и оба телевизора (05.12.2026, L2/L3)
+
+- В адаптере добавлен `tv.rs`: «включи/выключи телевизор [в комнате]»,
+  «громче/тише/громкость N», «статус телевизора» → `orbita-tv` MCP
+  (`TV_MCP_URL=http://127.0.0.1:8898/mcp`). Команда стоит **до** NAS-
+  подтверждения, чтобы «выключи телевизор» не выключал NAS.
+- Sber переведён с `cast` на `adb:5555`; `tv_state` работает («экран=включён,
+  громкость 15/100, vk_playing=true»), `tv_power(on=true)` отвечает «уже
+  включён». Живой голосовой ход через адаптер: «включи телевизор в детской»
+  → route `tv_intent`, ответ «детская: TV уже включён».
+- TCL в гостиной включён в `tv.json`, разбужен WoL, порт Remote v2 `6466`
+  открыт. Сгенерированный клиентский сертификат телевизор отклонил
+  (`CertificateUnknown`): нужно штатное спаривание Android TV Remote v2
+  или включение ADB на TCL. ADB `5555` на TCL пока закрыт, поэтому
+  управление гостиной не работает до pairing.
+- В Hermes добавлен `mcp_servers.tv`, gateway видит 9 `mcp__tv__*`
+  инструментов, но Qwen 9B их не вызывает; поэтому голос идёт через
+  детерминированный adapter fast path, а не через LLM. `tools.tool_search`
+  возвращён в `auto`.
+- Проверки: `cargo test -p orbita-station-adapter -p orbita-mcp-client`
+  (включая TV dry-run и live fake MCP) — зелёные; clippy затронутых пакетов
+  чистый; сервис адаптера перезапущен с `tv=true`.
 
 ## 3. Что работает
 

@@ -14,6 +14,7 @@ pub mod server;
 pub mod sessions;
 pub mod speech;
 pub mod station;
+pub mod tv;
 
 pub use crate::core::{Core, CoreTurn, OpenClawConfig, OpenClawCore};
 pub use crate::hermes::{HermesConfig, HermesCore};
@@ -23,3 +24,4 @@ pub use crate::nas::{
 };
 pub use server::{AppState, Identity, build_router, handle_turn};
 pub use station::{Directive, StationFunctions};
+pub use tv::{McpTv, TvCommands, TvFastPath, TvIntent};

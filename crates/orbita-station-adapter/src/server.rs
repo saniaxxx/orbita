@@ -38,6 +38,7 @@ use crate::schedule::{Commitment, Notifier, Scheduler, choose_delivery, split_ch
 use crate::sessions::StationSessions;
 use crate::speech;
 use crate::station::{Directive, StationFunctions, intent_action};
+use crate::tv::TvFastPath;
 
 pub const FALLBACK_REPLY: &str = "Извини, не получилось.";
 pub const EMPTY_REPLY: &str = "Я вас не расслышала. Повторите, пожалуйста.";
@@ -82,6 +83,8 @@ pub struct AppState {
     /// Fast path for common home commands (D-27); `None` disables it and
     /// every turn goes to the core.
     pub home: Option<Arc<HomeFastPath>>,
+    /// Fast path for TV power and volume; `None` leaves TV phrases to the core.
+    pub tv: Option<Arc<TvFastPath>>,
     /// Voice control of the NAS; `None` leaves NAS phrases to the core.
     pub nas: Option<Arc<NasController>>,
     /// Armed «выключи NAS» confirmations by conversation (`session_key`).
@@ -101,6 +104,7 @@ impl AppState {
             stream_replies: false,
             sessions: StationSessions::default(),
             home: None,
+            tv: None,
             nas: None,
             nas_confirm: NasConfirmations::default(),
         }
@@ -408,6 +412,13 @@ async fn turn_in_session(
         return result;
     }
 
+    // TV power/volume before the NAS confirmation branch: «выключи телевизор»
+    // must never confirm a pending NAS poweroff.
+    if let Some(result) = tv_turn(state, &event, false).await {
+        log_turn(&event, &result, started);
+        return result;
+    }
+
     // NAS power and status (D-25): WoL, TCP probe and SSH poweroff.
     if let Some(result) = nas_turn(state, &event, false).await {
         log_turn(&event, &result, started);
@@ -477,6 +488,9 @@ async fn turn_in_session(
 /// scheduler job, no MQTT command and no core call.
 async fn dry_run_turn(state: &AppState, event: &InboundEvent) -> TurnResult {
     if let Some(result) = home_turn(state, event, true).await {
+        return result;
+    }
+    if let Some(result) = tv_turn(state, event, true).await {
         return result;
     }
     if let Some(result) = nas_turn(state, event, true).await {
@@ -555,6 +569,44 @@ async fn home_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Opt
                 "home intent refused; falling through to the core"
             );
             None
+        }
+    }
+}
+
+/// TV power and volume (D-27): resolves the room through `orbita-tv` MCP.
+async fn tv_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Option<TurnResult> {
+    let tv = state.tv.as_ref()?;
+    let intent = tv.recognize(&event.text, event.room.as_deref())?;
+    if dry_run {
+        return Some(TurnResult {
+            text: intent.dry_run_reply().to_owned(),
+            directives: Vec::new(),
+            route: "tv_dry_run",
+            first_part_ms: None,
+            should_listen: false,
+        });
+    }
+    match tv.execute(&intent).await {
+        Ok(text) => Some(TurnResult {
+            text: if text.is_empty() {
+                "Готово.".to_owned()
+            } else {
+                text
+            },
+            directives: Vec::new(),
+            route: "tv_intent",
+            first_part_ms: None,
+            should_listen: false,
+        }),
+        Err(error) => {
+            warn!(error = format!("{error:#}"), "TV fast path failed");
+            Some(TurnResult {
+                text: "Не получилось управлять телевизором.".to_owned(),
+                directives: Vec::new(),
+                route: "tv_error",
+                first_part_ms: None,
+                should_listen: false,
+            })
         }
     }
 }

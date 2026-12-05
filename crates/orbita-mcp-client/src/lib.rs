@@ -70,6 +70,31 @@ impl McpClient {
         }
     }
 
+    /// Call a tool that returns plain text rather than JSON.
+    pub async fn call_text(&self, tool: &str, arguments: Value) -> Result<String> {
+        let mut session = self.session.lock().await;
+        if session.is_none() {
+            *session = Some(self.connect().await?);
+        }
+        let current = session.as_ref().expect("connected above");
+        match self
+            .timeout(tool, call_text_with(current, tool, &arguments))
+            .await
+        {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                tracing::warn!(%error, tool, "mcp text call failed; reconnecting");
+                *session = None;
+                let fresh = self.connect().await?;
+                let value = self
+                    .timeout(tool, call_text_with(&fresh, tool, &arguments))
+                    .await?;
+                *session = Some(fresh);
+                Ok(value)
+            }
+        }
+    }
+
     async fn timeout<T>(&self, tool: &str, call: impl Future<Output = Result<T>>) -> Result<T> {
         tokio::time::timeout(self.call_timeout, call)
             .await
@@ -105,6 +130,31 @@ async fn call_with(session: &Session, tool: &str, arguments: &Value) -> Result<V
         .await
         .with_context(|| format!("calling tool {tool}"))?;
     parse_result(tool, result)
+}
+
+async fn call_text_with(session: &Session, tool: &str, arguments: &Value) -> Result<String> {
+    let arguments = arguments
+        .as_object()
+        .cloned()
+        .ok_or_else(|| anyhow!("arguments of {tool} must be a JSON object"))?;
+    let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
+    let result = session
+        .call_tool(params)
+        .await
+        .with_context(|| format!("calling tool {tool}"))?;
+    let text = result
+        .content
+        .iter()
+        .find_map(|block| block.as_text())
+        .map(|text| text.text.clone())
+        .unwrap_or_default();
+    if result.is_error == Some(true) {
+        return Err(anyhow!(
+            "tool {tool} failed: {}",
+            if text.is_empty() { "<no text>" } else { &text }
+        ));
+    }
+    Ok(text)
 }
 
 fn parse_result(tool: &str, result: CallToolResult) -> Result<Value> {

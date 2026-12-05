@@ -28,8 +28,8 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use orbita_station_adapter::{
-    AppState, Core, HermesConfig, HermesCore, HomeFastPath, Identity, McpHome, NasConfig,
-    NasConfirmations, NasController, OpenClawConfig, OpenClawCore, build_router,
+    AppState, Core, HermesConfig, HermesCore, HomeFastPath, Identity, McpHome, McpTv, NasConfig,
+    NasConfirmations, NasController, OpenClawConfig, OpenClawCore, TvFastPath, build_router,
     schedule::{OpenClawCliScheduler, QuasarNotifier, Scheduler},
 };
 
@@ -113,6 +113,12 @@ async fn main() -> Result<()> {
             Duration::from_secs(ttl),
         )));
     }
+    if let Some(url) = non_empty("TV_MCP_URL") {
+        state.tv = Some(Arc::new(TvFastPath::new(Arc::new(McpTv::new(
+            url,
+            non_empty("TV_MCP_TOKEN"),
+        )))));
+    }
     if orbita_core::env_bool("NAS_ENABLED", true).map_err(anyhow::Error::msg)? {
         let config = NasConfig::from_env()?;
         state.nas_confirm = NasConfirmations::new(config.confirm_ttl);
@@ -121,6 +127,7 @@ async fn main() -> Result<()> {
     tracing::info!(
         scheduling = state.scheduler.is_some(),
         home = state.home.is_some(),
+        tv = state.tv.is_some(),
         nas = state.nas.is_some(),
         push = state.notifier.is_some(),
         telegram = state.telegram_chat.is_some(),
