@@ -202,22 +202,43 @@ llama — `/root/backup-llama-np-20261118/` на CT 100, конфиг OpenClaw �
 
 ## 2d. Strata: эксперимент закрыт (05.12.2026)
 
-- CT112 `orbita-strata` и его ZFS-субволюм **удалены**; конфиги сохранены
-  на PVE в `/root/backup-strata-20261205/` (`install-configs.tgz`,
-  `pct-config.txt`). Модели Qwen4/Inkling удалены вместе с контейнером.
+- CT112 `orbita-strata` и его ZFS-субволюм **удалены**; сохранённые
+  конфиги и временные файлы также удалены по решению владельца. Модели
+  Qwen4/Inkling удалены вместе с контейнером.
 - Результаты тестов (для истории): Qwen4 Compact — 7883–7897 МиБ VRAM,
   decode 4.0–5.8 ток/с; Inkling-2-Mini SQ-10 с `--vram-experts-gb 3.50` —
   6969 МиБ VRAM, decode 9.0–9.4 ток/с, prompt 26.9–47.2 ток/с. Для голоса
   оба медленнее Qwen3.5-9B (~22 ток/с); Inkling был пригоден только для
   текста.
-- `orbita-llm` восстановлена после тестов: `llama.service` active, health
-  `ok`, 5843 МиБ VRAM; orphan-процесс на `:8090` остановлен, рестарт-цикл
-  сброшен.
+- `orbita-llm` восстановлена после тестов: production-юнит —
+  **`llama-hermes.service`** (64k, `-np 1`, Hermes), 6001 МиБ VRAM;
+  старый `llama.service` (32k, `-np 2`) отключён и disabled. После reboot
+  CT106 устройства `/dev/nvidia-uvm*` были обычными файлами (модуль UVM
+  загрузился позже контейнера) — CUDA не стартовала; reboot CT106 с уже
+  загруженным UVM восстановил char-устройства и GPU.
 - **Hermes + MCP-search:** в `/root/.hermes/config.yaml` добавлен
   `mcp_servers.search` на `http://192.168.250.105:8899/mcp`; gateway
   зарегистрировал `mcp__search__search`, но Qwen 9B его не вызывает
   (инструмент уходит в deferred `tool_search`). Со станции поиск ещё не
   работает; бэкап конфига — `/root/backup-hermes-mcp-search-20261205/`.
+
+## 2e. Hermes voice bridge → Rust (05.12.2026, L3)
+
+- `crates/orbita-hermes-bridge` развёрнут на CT110 как
+  `orbita-hermes-bridge.service` (`:8082`, enabled/active). Python-мост
+  `hermes-voice-bridge.service` и `/opt/hermes-bridge/voice_bridge.py`
+  удалены; в репозитории Python-версии больше нет. Бэкап не оставлен —
+  откат из git-истории до коммита Rust-порта.
+- Cutover проверен L3 через `POST /turn`: `delta`-поток, `done` и `timing`;
+  первый холодный ход — 5.3 с, второй с тем же `session_key` — 3.5 с,
+  Hermes session.id сохранился. `/health` — 200.
+- Причина задержки на первом тесте: у CT110/CT106 были устаревшие ARP-записи
+  для `.102`/`.106`; исправлены `ip neigh replace` на обоих концах. После
+  этого Hermes снова ходит в llama `192.168.250.102:8090`.
+- Станция ещё не проверялась; следующий шаг — голосовой ход владельца.
+- Остаются Python-файлы вне Hermes: `deploy/tv/tv-adb.py` (runtime ADB для
+  Sber TV, вызывается из `orbita-tv`), `deploy/asr/verify-ws.py` (helper
+  cutover/rollback) и legacy `deploy/openclaw/station-sessions-cleanup.py`.
 
 ## 3. Что работает
 
