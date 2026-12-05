@@ -38,7 +38,7 @@ use crate::schedule::{Commitment, Notifier, Scheduler, choose_delivery, split_ch
 use crate::sessions::StationSessions;
 use crate::speech;
 use crate::station::{Directive, StationFunctions, intent_action};
-use crate::tv::TvFastPath;
+use crate::tv::{TvFastPath, TvIntent};
 
 pub const FALLBACK_REPLY: &str = "Извини, не получилось.";
 pub const EMPTY_REPLY: &str = "Я вас не расслышала. Повторите, пожалуйста.";
@@ -587,21 +587,27 @@ async fn tv_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Optio
         });
     }
     match tv.execute(&intent).await {
-        Ok(text) => Some(TurnResult {
-            text: if text.is_empty() {
-                "Готово.".to_owned()
-            } else {
-                text
-            },
-            directives: Vec::new(),
-            route: "tv_intent",
-            first_part_ms: None,
-            should_listen: false,
-        }),
+        Ok(text) => {
+            // The TV MCP returns a full state summary. The station speaks a
+            // short confirmation; details belong in logs, not in a voice turn.
+            let reply = match &intent {
+                TvIntent::Power { on: true, .. } => "Включено.".to_owned(),
+                TvIntent::Power { on: false, .. } => "Выключено.".to_owned(),
+                TvIntent::Volume { .. } => "Громкость изменена.".to_owned(),
+                TvIntent::State { .. } => text,
+            };
+            Some(TurnResult {
+                text: reply,
+                directives: Vec::new(),
+                route: "tv_intent",
+                first_part_ms: None,
+                should_listen: false,
+            })
+        }
         Err(error) => {
             warn!(error = format!("{error:#}"), "TV fast path failed");
             Some(TurnResult {
-                text: "Не получилось управлять телевизором.".to_owned(),
+                text: "Не получилось.".to_owned(),
                 directives: Vec::new(),
                 route: "tv_error",
                 first_part_ms: None,
