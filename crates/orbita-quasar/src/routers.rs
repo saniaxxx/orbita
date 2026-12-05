@@ -4,7 +4,10 @@
 //! connectivity probes, startup analytics and update stubs. The larger
 //! `quasar.yandex.net` sync/glagol surface will follow with recorded requests.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 
 use axum::{
     Json, Router,
@@ -20,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::api::AppState;
+use crate::{api::AppState, storage::StationInfo};
 
 pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
@@ -253,8 +256,14 @@ async fn startup() -> Json<Value> {
 fn quasar_router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/check_updates", get(check_updates))
+        .route("/get_sync_info", get(get_sync_info))
+        .route("/glagol/device_list", get(glagol_device_list))
         .route("/register", post(register))
         .route("/update_device_state", post(update_device_state))
+        .route(
+            "/set_device_capability",
+            post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+        )
         .route(
             "/push_subscribe",
             post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
@@ -345,7 +354,9 @@ async fn check_updates() -> Json<Value> {
 }
 
 async fn register(Query(_query): Query<HashMap<String, String>>) -> Json<Value> {
-    Json(json!({"hasCriticalUpdate": false, "status": "ok"}))
+    // The TS server omits `hasCriticalUpdate` when no update is configured,
+    // which is the case for this port (OTA is not implemented).
+    Json(json!({"status": "ok"}))
 }
 
 async fn update_device_state(
@@ -367,6 +378,361 @@ async fn update_device_state(
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
+}
+
+const DEFAULT_SYNC_CONFIG: &str = include_str!("fixtures/default_sync_config.json");
+const DEFAULT_GLAGOL_DEVICE_CONFIG: &str =
+    include_str!("fixtures/default_glagol_device_config.json");
+
+fn embedded_config(source: &'static str, cell: &'static OnceLock<Value>) -> &'static Value {
+    cell.get_or_init(|| {
+        serde_json::from_str(source).expect("the embedded config fixture is valid JSON")
+    })
+}
+
+fn default_sync_config() -> &'static Value {
+    static DEFAULT: OnceLock<Value> = OnceLock::new();
+    embedded_config(DEFAULT_SYNC_CONFIG, &DEFAULT)
+}
+
+fn default_glagol_device_config() -> &'static Value {
+    static DEFAULT: OnceLock<Value> = OnceLock::new();
+    embedded_config(DEFAULT_GLAGOL_DEVICE_CONFIG, &DEFAULT)
+}
+
+async fn get_sync_info(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(duid) = query.get("device_id") else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let platform = query
+        .get("platform")
+        .map(String::as_str)
+        .unwrap_or("unknown");
+    match state.storage.get_or_create(duid, platform) {
+        Ok(info) => {
+            let qc = &info.quasar_config;
+            let alice_pro = qc.get("aliceProSubscription");
+            let enabled = alice_pro
+                .and_then(|value| value.get("enabled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut alice_pro_subscription = json!({"enabled": enabled});
+            if enabled && let Some(ttl) = alice_pro.and_then(|value| value.get("ttl")) {
+                alice_pro_subscription["ttl"] = ttl.clone();
+            }
+            Json(json!({
+                "alice_pro_subscription": alice_pro_subscription,
+                "config": sync_config(&info),
+                "glagol": glagol_security(&info),
+                "status": "ok",
+                "subscription": {"mode": "transaction"},
+                "tags": qc.get("tags").cloned().unwrap_or_else(|| json!([])),
+            }))
+            .into_response()
+        }
+        Err(error) => {
+            tracing::error!(%error, %duid, "get_sync_info failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+async fn glagol_device_list(State(state): State<Arc<AppState>>) -> Response {
+    match state.storage.list() {
+        Ok(stations) => {
+            let mut devices = Vec::with_capacity(stations.len());
+            for station in stations {
+                let info = state
+                    .storage
+                    .get_or_create(&station.duid, &station.platform)
+                    .unwrap_or(station);
+                let activation_code = (uuid::Uuid::new_v4().as_u128() % 1_000_000_000) as u64;
+                devices.push(json!({
+                    "activation_code": activation_code,
+                    "activation_region": "RU",
+                    "config": glagol_device_config(&info),
+                    "glagol": glagol_security(&info),
+                    "id": info.duid,
+                    "name": info.name,
+                    "networkInfo": info.network_info,
+                    "platform": info.platform,
+                    "promocode_activated": false,
+                    "tags": info.quasar_config.get("tags").cloned().unwrap_or_else(|| json!([])),
+                }));
+            }
+            Json(json!({"devices": devices, "status": "ok"})).into_response()
+        }
+        Err(error) => {
+            tracing::error!(%error, "glagol_device_list failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+fn glagol_security(info: &StationInfo) -> Value {
+    json!({
+        "security": {
+            "server_certificate": info.glagol_security.certificate,
+            "server_private_key": info.glagol_security.private_key,
+        }
+    })
+}
+
+fn sync_config(info: &StationInfo) -> Value {
+    let mut config = default_sync_config().clone();
+    let qc = &info.quasar_config;
+    let device = &qc["deviceConfig"];
+    let account = &qc["accountConfig"];
+
+    set_path(&mut config, "/device_config/name", json!(info.name));
+    copy_path(device, "/locale", &mut config, "/device_config/locale");
+    copy_path(device, "/beta", &mut config, "/device_config/beta");
+    copy_path(
+        device,
+        "/dndMode/enabled",
+        &mut config,
+        "/device_config/dndMode/enabled",
+    );
+    copy_path(
+        device,
+        "/dndMode/features/allowIncomingCalls",
+        &mut config,
+        "/device_config/dndMode/features/allowIncomingCalls",
+    );
+    copy_path(
+        device,
+        "/led/brightness/auto",
+        &mut config,
+        "/device_config/led/brightness/auto",
+    );
+    copy_path(
+        device,
+        "/led/brightness/value",
+        &mut config,
+        "/device_config/led/brightness/value",
+    );
+    copy_path(
+        device,
+        "/led/idleAnimation",
+        &mut config,
+        "/device_config/led/idle_animation",
+    );
+    copy_path(
+        device,
+        "/led/musicEqualizerVisualization/auto",
+        &mut config,
+        "/device_config/led/music_equalizer_visualization/auto",
+    );
+    copy_path(
+        device,
+        "/led/musicEqualizerVisualization/style",
+        &mut config,
+        "/device_config/led/music_equalizer_visualization/style",
+    );
+    copy_path(
+        device,
+        "/led/timeVisualization/format",
+        &mut config,
+        "/device_config/led/time_visualization/format",
+    );
+    copy_path(
+        device,
+        "/standby/deepStandbyEnabled",
+        &mut config,
+        "/device_config/standby/deepStandbyEnabled",
+    );
+    copy_path(
+        device,
+        "/standby/deepStandbyTimeoutMinutes",
+        &mut config,
+        "/device_config/standby/deepStandbyTimeoutMinutes",
+    );
+    copy_path(device, "/tvBeta", &mut config, "/device_config/tv_beta");
+    if let Some(location) = device.get("location").filter(|value| value.is_object()) {
+        set_path(
+            &mut config,
+            "/device_config/location",
+            json!({
+                "latitude": location.get("latitude"),
+                "longitude": location.get("longitude"),
+            }),
+        );
+    }
+    if let Some(stereo_pair) = device.get("stereoPair").filter(|value| value.is_object()) {
+        set_path(
+            &mut config,
+            "/device_config/stereo_pair",
+            json!({
+                "channel": stereo_pair.get("channel"),
+                "partnerDeviceId": stereo_pair.get("partnerDeviceId"),
+                "role": stereo_pair.get("role"),
+            }),
+        );
+    }
+
+    copy_path(
+        account,
+        "/aliceAdaptiveVolume/enabled",
+        &mut config,
+        "/account_config/aliceAdaptiveVolume/enabled",
+    );
+    copy_path(
+        account,
+        "/audioPlayer/crossfadeEnabled",
+        &mut config,
+        "/account_config/audio_player/crossfadeEnabled",
+    );
+    copy_path(
+        account,
+        "/childContentAccess",
+        &mut config,
+        "/account_config/childContentAccess",
+    );
+    copy_path(
+        account,
+        "/contentAccess",
+        &mut config,
+        "/account_config/contentAccess",
+    );
+    copy_path(account, "/jingle", &mut config, "/account_config/jingle");
+    copy_path(
+        account,
+        "/saveHistoryUsage",
+        &mut config,
+        "/account_config/saveHistoryUsage",
+    );
+    copy_path(
+        account,
+        "/smartActivation",
+        &mut config,
+        "/account_config/smartActivation",
+    );
+    copy_path(account, "/spotter", &mut config, "/account_config/spotter");
+    copy_path(
+        account,
+        "/userWifiConfig/wifiHash",
+        &mut config,
+        "/account_config/user_wifi_config/wifi_hash",
+    );
+
+    config
+}
+
+fn glagol_device_config(info: &StationInfo) -> Value {
+    let mut config = default_glagol_device_config().clone();
+    let qc = &info.quasar_config;
+    let device = &qc["deviceConfig"];
+
+    set_path(&mut config, "/name", json!(info.name));
+    copy_path(device, "/locale", &mut config, "/locale");
+    copy_path(device, "/dndMode/enabled", &mut config, "/dndMode/enabled");
+    copy_path(
+        device,
+        "/dndMode/features/allowIncomingCalls",
+        &mut config,
+        "/dndMode/features/allowIncomingCalls",
+    );
+    copy_path(
+        device,
+        "/led/brightness/auto",
+        &mut config,
+        "/led/brightness/auto",
+    );
+    copy_path(
+        device,
+        "/led/brightness/value",
+        &mut config,
+        "/led/brightness/value",
+    );
+    copy_path(
+        device,
+        "/led/idleAnimation",
+        &mut config,
+        "/led/idle_animation",
+    );
+    copy_path(
+        device,
+        "/led/musicEqualizerVisualization/auto",
+        &mut config,
+        "/led/music_equalizer_visualization/auto",
+    );
+    copy_path(
+        device,
+        "/led/musicEqualizerVisualization/style",
+        &mut config,
+        "/led/music_equalizer_visualization/style",
+    );
+    copy_path(
+        device,
+        "/led/timeVisualization/format",
+        &mut config,
+        "/led/time_visualization/format",
+    );
+    copy_path(
+        device,
+        "/standby/deepStandbyEnabled",
+        &mut config,
+        "/standby/deepStandbyEnabled",
+    );
+    copy_path(
+        device,
+        "/standby/deepStandbyTimeoutMinutes",
+        &mut config,
+        "/standby/deepStandbyTimeoutMinutes",
+    );
+    if let Some(location) = device.get("location").filter(|value| value.is_object()) {
+        set_path(
+            &mut config,
+            "/location",
+            json!({
+                "latitude": location.get("latitude"),
+                "longitude": location.get("longitude"),
+            }),
+        );
+    }
+    if let Some(stereo_pair) = device.get("stereoPair").filter(|value| value.is_object()) {
+        set_path(
+            &mut config,
+            "/stereo_pair",
+            json!({
+                "channel": stereo_pair.get("channel"),
+                "partnerDeviceId": stereo_pair.get("partnerDeviceId"),
+                "role": stereo_pair.get("role"),
+            }),
+        );
+    }
+    config
+}
+
+fn copy_path(source: &Value, source_path: &str, target: &mut Value, target_path: &str) {
+    if let Some(value) = source.pointer(source_path) {
+        set_path(target, target_path, value.clone());
+    }
+}
+
+fn set_path(target: &mut Value, path: &str, value: Value) {
+    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let Some((last, parents)) = parts.split_last() else {
+        return;
+    };
+    let mut current = target;
+    for part in parents {
+        if !current.is_object() {
+            *current = json!({});
+        }
+        current = current
+            .as_object_mut()
+            .expect("just made an object")
+            .entry((*part).to_owned())
+            .or_insert_with(|| json!({}));
+    }
+    if !current.is_object() {
+        *current = json!({});
+    }
+    current[*last] = value;
 }
 
 async fn not_found() -> StatusCode {
