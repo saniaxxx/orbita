@@ -298,6 +298,22 @@ llama — `/root/backup-llama-np-20261118/` на CT 100, конфиг OpenClaw �
   (включая TV dry-run и live fake MCP) — зелёные; clippy затронутых пакетов
   чистый; сервис адаптера перезапущен с `tv=true`.
 
+## 2h. Search fast path (05.12.2026, L3)
+
+- В адаптере добавлен `search.rs`: «погода», «курс», «новости», «пробки»,
+  «расписание», «цена/стоимость» → напрямую в `orbita-mcp-search`
+  (`SEARCH_MCP_URL=http://127.0.0.1:8899/mcp`, drop-in `50-search.conf`).
+  Hermes для этих фраз не используется.
+- Ответ — первый сниппет выдачи (`Поиск: …`), без URL; при ошибке —
+  «Не получилось найти.». `search_turn` стоит после home/TV и до NAS;
+  `dry_run` не ходит в сеть.
+- Проверка через адаптер: «какая сегодня погода в Москве?» → route
+  `search_intent`, ответ из DDG. Прямые проверки: DDG `:8888` — HTTP 200,
+  MCP `:8899` `search` — 3 результата. Hermes по-прежнему не вызывает
+  `mcp__search__search` сам; для явных терминов это больше не нужно.
+- `cargo test -p orbita-station-adapter` (включая search-тесты) и clippy —
+  зелёные; адаптер перезапущен с `search=true`.
+
 ## 3. Что работает
 
 - **LLM**: локальный OpenAI-совместимый endpoint, `qwen3.5-9b-q4km`.

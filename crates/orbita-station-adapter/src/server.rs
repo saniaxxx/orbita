@@ -35,6 +35,7 @@ use crate::core::Core;
 use crate::home::{HomeFastPath, HomeOutcome};
 use crate::nas::{self, Confirmation, NasConfirmations, NasController, NasIntent};
 use crate::schedule::{Commitment, Notifier, Scheduler, choose_delivery, split_channel};
+use crate::search::SearchFastPath;
 use crate::sessions::StationSessions;
 use crate::speech;
 use crate::station::{Directive, StationFunctions, intent_action};
@@ -85,6 +86,8 @@ pub struct AppState {
     pub home: Option<Arc<HomeFastPath>>,
     /// Fast path for TV power and volume; `None` leaves TV phrases to the core.
     pub tv: Option<Arc<TvFastPath>>,
+    /// Fast path for current-information questions through search MCP.
+    pub search: Option<Arc<SearchFastPath>>,
     /// Voice control of the NAS; `None` leaves NAS phrases to the core.
     pub nas: Option<Arc<NasController>>,
     /// Armed «выключи NAS» confirmations by conversation (`session_key`).
@@ -105,6 +108,7 @@ impl AppState {
             sessions: StationSessions::default(),
             home: None,
             tv: None,
+            search: None,
             nas: None,
             nas_confirm: NasConfirmations::default(),
         }
@@ -419,6 +423,12 @@ async fn turn_in_session(
         return result;
     }
 
+    // Current information (weather, rates, news): direct search MCP, no LLM.
+    if let Some(result) = search_turn(state, &event, false).await {
+        log_turn(&event, &result, started);
+        return result;
+    }
+
     // NAS power and status (D-25): WoL, TCP probe and SSH poweroff.
     if let Some(result) = nas_turn(state, &event, false).await {
         log_turn(&event, &result, started);
@@ -491,6 +501,9 @@ async fn dry_run_turn(state: &AppState, event: &InboundEvent) -> TurnResult {
         return result;
     }
     if let Some(result) = tv_turn(state, event, true).await {
+        return result;
+    }
+    if let Some(result) = search_turn(state, event, true).await {
         return result;
     }
     if let Some(result) = nas_turn(state, event, true).await {
@@ -569,6 +582,42 @@ async fn home_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Opt
                 "home intent refused; falling through to the core"
             );
             None
+        }
+    }
+}
+
+/// Current-information questions through `orbita-mcp-search`, without Hermes.
+async fn search_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Option<TurnResult> {
+    let search = state.search.as_ref()?;
+    if !search.looks_like(&event.text) {
+        return None;
+    }
+    if dry_run {
+        return Some(TurnResult {
+            text: "Проверка: поискала бы в интернете.".to_owned(),
+            directives: Vec::new(),
+            route: "search_dry_run",
+            first_part_ms: None,
+            should_listen: false,
+        });
+    }
+    match search.run(&event.text).await? {
+        Ok(text) => Some(TurnResult {
+            text,
+            directives: Vec::new(),
+            route: "search_intent",
+            first_part_ms: None,
+            should_listen: false,
+        }),
+        Err(error) => {
+            warn!(error = format!("{error:#}"), "search fast path failed");
+            Some(TurnResult {
+                text: "Не получилось найти.".to_owned(),
+                directives: Vec::new(),
+                route: "search_error",
+                first_part_ms: None,
+                should_listen: false,
+            })
         }
     }
 }
