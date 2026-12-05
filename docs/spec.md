@@ -265,7 +265,8 @@ prefill).
   Wiren Board по MQTT и отдаёт MCP-инструменты;
 - `tv` — сервис orbita `orbita-tv` на `orbita-hub` (`:8898/mcp`): TCL через
   Remote v2, Sber через ADB (`deploy/tv/tv-adb.py`);
-- `search` — сервис orbita `orbita-mcp-search` (`:8899/mcp`) поверх SearXNG;
+- `search` — сервис orbita `orbita-mcp-search` (`:8899/mcp`) поверх
+  SearXNG-совместимого upstream (сейчас `orbita-ddg-search`);
 - позже: calendar, music, cameras, intercom.
 
 ### 5.1. Дом

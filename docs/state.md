@@ -43,7 +43,9 @@
   станцией не принимался. L4: boot, `get_sync_info`, `device_list`,
   WebSocket `uni.ws` и голосовой ход прошли.
 - TS-quasar и SearXNG на CT107 остановлены; CT107 удалён 05.12.2026.
-  `orbita-mcp-search` пока без upstream; Rust-аналог поиска в работе.
+  `orbita-mcp-search` переключён на `orbita-ddg-search` (`127.0.0.1:8888`),
+  см. §2c. Yandex HTML-вариант сохранён в `feat/yandex-search` (капча с
+  домашнего IP), DDG — в `feat/ddg-search` (не закоммичен).
 - Backup NPM LXC: `/var/lib/vz/dump/vzdump-lxc-103-2026_12_05-11_52_21.tar.zst`;
   файловый backup `/root/npm-backup-20261205`. Rollback станции:
   `/etc/hosts.orbita-backup-before-npm2` → reboot; NPM-хосты остаются.
@@ -170,6 +172,52 @@ llama — `/root/backup-llama-np-20261118/` на CT 100, конфиг OpenClaw �
   заработает после добавления pubkey `orbita-nas` в
   `/root/.ssh/authorized_keys` на NAS и при условии, что сервис адаптера
   читает `/root/.ssh/nas_ed25519`.
+
+## 2c. Поиск: DuckDuckGo (05.12.2026, L2 + L3 smoke)
+
+- Ветка `feat/ddg-search` (worktree `/Volumes/DATA/projects/orbita-ddg-search`,
+  изменения не закоммичены) — крейт `orbita-ddg-search`, drop-in замена
+  JSON-эндпоинта SearXNG. Ветка `feat/yandex-search` (коммит `96679fd`)
+  сохранена: Yandex touch SERP с домашнего IP отдаёт капчу.
+- Сервис установлен на CT111: `/opt/orbita/target/release/orbita-ddg-search`,
+  юнит `orbita-ddg-search.service`, `127.0.0.1:8888` (drop-in
+  `10-loopback.conf`), enabled/active. Кэш 300 с, rate limit 20/мин.
+- `orbita-mcp-search` переключён drop-in'ом
+  `30-ddg-upstream.conf` на `SEARX_URL=http://127.0.0.1:8888`;
+  `/health` — `ok`. Живой вызов MCP `search` с CT111 вернул 3 результата
+  по «погода в Москве сегодня»; прямой запрос DDG — 10 результатов за
+  675 мс. До этого домашний IP отдавал DDG HTTP 202 (challenge).
+- Контракт SearXNG сохранён; 202/challenge и 403/429 отдаются как
+  `503 challenge/blocked` без ретраев и обхода капчи. Офлайн-тесты:
+  34 в крейте, `fmt`/`clippy`/`test --workspace` зелёные.
+- Откат: `systemctl disable --now orbita-ddg-search`; удалить
+  `/etc/systemd/system/orbita-mcp-search.service.d/30-ddg-upstream.conf`,
+  `systemctl daemon-reload && systemctl restart orbita-mcp-search`
+  (вернётся мёртвый `192.168.250.103:8888`). Бэкап env/юнита —
+  `/root/backup-search-ddg-20261205/`. Исходники для сборки —
+  `/opt/orbita-ddg-src`, target — `/opt/orbita-ddg-build`.
+- Уровень: L2 (фикстуры/тесты) + L3 smoke (живой DDG и MCP-вызов с CT111);
+  голосом со станции не проверялось. Блокировка DDG по IP может вернуться —
+  тогда сервис честно отдаёт 503.
+
+## 2d. Strata: эксперимент закрыт (05.12.2026)
+
+- CT112 `orbita-strata` и его ZFS-субволюм **удалены**; конфиги сохранены
+  на PVE в `/root/backup-strata-20261205/` (`install-configs.tgz`,
+  `pct-config.txt`). Модели Qwen4/Inkling удалены вместе с контейнером.
+- Результаты тестов (для истории): Qwen4 Compact — 7883–7897 МиБ VRAM,
+  decode 4.0–5.8 ток/с; Inkling-2-Mini SQ-10 с `--vram-experts-gb 3.50` —
+  6969 МиБ VRAM, decode 9.0–9.4 ток/с, prompt 26.9–47.2 ток/с. Для голоса
+  оба медленнее Qwen3.5-9B (~22 ток/с); Inkling был пригоден только для
+  текста.
+- `orbita-llm` восстановлена после тестов: `llama.service` active, health
+  `ok`, 5843 МиБ VRAM; orphan-процесс на `:8090` остановлен, рестарт-цикл
+  сброшен.
+- **Hermes + MCP-search:** в `/root/.hermes/config.yaml` добавлен
+  `mcp_servers.search` на `http://192.168.250.105:8899/mcp`; gateway
+  зарегистрировал `mcp__search__search`, но Qwen 9B его не вызывает
+  (инструмент уходит в deferred `tool_search`). Со станции поиск ещё не
+  работает; бэкап конфига — `/root/backup-hermes-mcp-search-20261205/`.
 
 ## 3. Что работает
 
