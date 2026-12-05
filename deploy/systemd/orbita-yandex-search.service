@@ -1,0 +1,28 @@
+[Unit]
+Description=orbita-yandex-search: Yandex-only JSON search API (SearXNG drop-in)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/orbita
+Environment=HOST=0.0.0.0
+Environment=PORT=8888
+Environment=SEARCH_TIMEOUT=8
+Environment=MAX_RESULTS=10
+Environment=CACHE_TTL_SECS=300
+Environment=CACHE_MAX_ENTRIES=256
+Environment=RATE_LIMIT_PER_MIN=20
+# Optional: add a region, e.g. Environment=YANDEX_LR=213. The audited touch
+# request shape omits `lr`; set it only if regional results are wanted.
+ExecStart=/opt/orbita/target/release/orbita-yandex-search
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

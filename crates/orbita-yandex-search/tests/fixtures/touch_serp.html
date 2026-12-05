@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head><meta charset="utf-8"><title>погода в москве — Яндекс</title></head>
+<body>
+<!-- Synthetic touch SERP modelled on the card markup of a real captured
+     page (mouseos/ZeroSearch_MCP, MIT). Comments here deliberately avoid
+     the literal parser markers, because a marker in a comment would leak
+     into the enclosing card's block when the parser splits the page. No
+     real query or result content is included. -->
+<div class="serp-list">
+
+<!-- AI-answer card: data-fast-name marks a non-organic card, must be skipped -->
+<div class="serp-item serp-list__card " data-cid="0" data-fast="1" data-fast-name="neuro_answer">
+  <div class="Futuris">
+    <div class="OrganicText Typo">Ответ Алисы: сегодня облачно, к вечеру прояснится.</div>
+    <a class="Link" href="https://yandex.ru/neuro/answer">Подробнее</a>
+  </div>
+</div>
+
+<!-- Organic card 1: title with inline tags and entities, snippet with entities -->
+<div class="serp-item serp-list__card " data-cid="1" data-log-node="1_des2w003" data-fast="1">
+  <div class="Organic Typo Typo_text_m Typo_line_s">
+    <div class="VanillaReact OrganicTitle OrganicTitle_size_l" data-initer="OrganicHeader">
+      <a target="_blank" class="Link Link_theme_normal OrganicTitle-Link link" tabindex="0" theme="normal" href="https://example.com/page-one?a=1&amp;b=2" data-counter="[&quot;b&quot;]" data-log-node="1_des2w03-00">
+        <h2 class="OrganicTitle-LinkText"><span class="OrganicTitleContentSpan" role="text">Первый <b>результат</b> &amp; тест</span></h2>
+        <div class="OrganicHeader-Subtitle">
+          <div class="Path Path_overflowEllipsis Organic-Path">
+            <span class="Path-Item" role="text" tabindex="0"><b>example.com</b> › page-one</span>
+          </div>
+        </div>
+      </a>
+    </div>
+    <div class="TextContainer OrganicText Typo Typo_text_m Typo_line_m">
+      <span class="OrganicTextContentSpan" role="text">Сниппет первого результата с &quot;кавычками&quot;.</span>
+    </div>
+  </div>
+</div>
+
+<!-- Labelled ad card, must be skipped -->
+<div class="serp-item serp-list__card " data-cid="2" data-fast="1">
+  <div class="Organic Organic_withAdvLabel">
+    <a class="Link OrganicTitle-Link" href="https://yabs.yandex.ru/count/abc123">
+      <h2 class="OrganicTitle-LinkText">Реклама</h2>
+    </a>
+    <div class="OrganicText">Купите что-нибудь.</div>
+  </div>
+</div>
+
+<!-- Organic-shaped card pointing at a Yandex click counter: must be skipped -->
+<div class="serp-item serp-list__card " data-cid="3">
+  <div class="Organic">
+    <a class="Link OrganicTitle-Link" href="https://yandex.ru/an/count/xyz">
+      <h2 class="OrganicTitle-LinkText">Счётчик</h2>
+    </a>
+  </div>
+</div>
+
+<!-- Duplicate of card 1's URL: must be deduplicated -->
+<div class="serp-item serp-list__card " data-cid="4">
+  <div class="Organic">
+    <a class="Link OrganicTitle-Link" href="https://example.com/page-one?a=1&amp;b=2">
+      <h2 class="OrganicTitle-LinkText">Первый результат снова</h2>
+    </a>
+  </div>
+</div>
+
+<!-- Organic card 2: no snippet -->
+<div class="serp-item serp-list__card " data-cid="5">
+  <div class="Organic">
+    <a class="Link OrganicTitle-Link" href="https://news.example.org/story">
+      <h2 class="OrganicTitle-LinkText">Второй результат</h2>
+    </a>
+    <div class="Path Organic-Path"><span class="Path-Item"><b>news.example.org</b></span></div>
+  </div>
+</div>
+
+<!-- Organic card 3: numeric entities in the title -->
+<div class="serp-item serp-list__card " data-cid="6">
+  <div class="Organic">
+    <a class="Link OrganicTitle-Link" href="https://example.net/quote">
+      <h2 class="OrganicTitle-LinkText"><span class="OrganicTitleContentSpan">&#171;Цитата&#187;</span></h2>
+    </a>
+    <div class="TextContainer OrganicText"><span class="OrganicTextContentSpan">Текст цитаты.</span></div>
+  </div>
+</div>
+
+</div>
+</body>
+</html>
