@@ -5,6 +5,8 @@
 //! `orbita-tv`; anything else (apps, search, arbitrary keys) stays with the
 //! core.
 
+use std::time::Duration;
+
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -162,7 +164,8 @@ pub struct McpTv {
 impl McpTv {
     pub fn new(url: impl Into<String>, token: Option<String>) -> Self {
         Self {
-            client: McpClient::new(url, token),
+            // TV power may wait for ADB/WoL; the MCP default 3 s is too short.
+            client: McpClient::new(url, token).with_timeout(Duration::from_secs(20)),
         }
     }
 
