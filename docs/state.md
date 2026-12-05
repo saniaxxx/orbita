@@ -236,9 +236,11 @@ llama — `/root/backup-llama-np-20261118/` на CT 100, конфиг OpenClaw �
   для `.102`/`.106`; исправлены `ip neigh replace` на обоих концах. После
   этого Hermes снова ходит в llama `192.168.250.102:8090`.
 - Станция ещё не проверялась; следующий шаг — голосовой ход владельца.
+- Legacy OpenClaw cleanup (`deploy/openclaw/station-sessions-cleanup.py`,
+  unit/timer) удалён 05.12.2026.
 - Остаются Python-файлы вне Hermes: `deploy/tv/tv-adb.py` (runtime ADB для
-  Sber TV, вызывается из `orbita-tv`), `deploy/asr/verify-ws.py` (helper
-  cutover/rollback) и legacy `deploy/openclaw/station-sessions-cleanup.py`.
+  Sber TV, вызывается из `orbita-tv`) и `deploy/asr/verify-ws.py` (helper
+  cutover/rollback).
 
 ## 3. Что работает
 
@@ -398,8 +400,8 @@ llama — `/root/backup-llama-np-20261118/` на CT 100, конфиг OpenClaw �
   кто?» → «Чем могу помочь?»). Адаптер начинает новую сессию OpenClaw после
   60 с тишины (`SESSION_IDLE_SECS`), считая от конца озвучки ответа. Симулятор
   (L3): сказка + «да, расскажи ещё» — одна новая сессия, модель продолжила ту
-  же сказку. Ночная чистка сессий станции старше 7 дней — таймер
-  `orbita-station-sessions-cleanup` на CT102 (04:30 МСК). Бэкап бинарника
+  же сказку. Старый таймер `orbita-station-sessions-cleanup` (OpenClaw,
+  CT102) удалён 05.12.2026 вместе с legacy OpenClaw. Бэкап бинарника
   адаптера — `/root/backup-sessions-20261108/` на CT102.
 - **Симулятор отвечает на `continue`** (эхо `@@mm_semantic_frame`, как живая
   колонка): медленный ход больше не выглядит пустым ответом.
