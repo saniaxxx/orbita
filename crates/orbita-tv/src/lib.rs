@@ -221,11 +221,10 @@ impl TvServer {
                 Ok(state) if state.is_on == Some(true) => {
                     format!("{}: {}", device.name(), state.summary())
                 }
-                Ok(state) => format!(
-                    "{}: не удалось включить ({})",
-                    device.name(),
-                    state.summary()
-                ),
+                Ok(state) => {
+                    tracing::warn!(device = %device.id, state = %state.summary(), "TV did not turn on");
+                    format!("{}: не удалось включить", device.name())
+                }
                 Err(error) => format!("{}: ошибка включения ({error})", device.name()),
             }
         } else {
@@ -239,11 +238,10 @@ impl TvServer {
                 Ok(state) if state.is_on == Some(false) => {
                     format!("{}: {}", device.name(), state.summary())
                 }
-                Ok(state) => format!(
-                    "{}: не удалось выключить ({})",
-                    device.name(),
-                    state.summary()
-                ),
+                Ok(state) => {
+                    tracing::warn!(device = %device.id, state = %state.summary(), "TV did not turn off");
+                    format!("{}: не удалось выключить", device.name())
+                }
                 Err(error) => format!("{}: ошибка выключения ({error})", device.name()),
             }
         }

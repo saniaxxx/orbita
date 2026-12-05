@@ -309,7 +309,9 @@ impl TvLink {
             ..Default::default()
         })
         .await?;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+        // TCL needs several seconds to report the standby transition; a short
+        // 4 s window used to report a false failure after the screen was off.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
             match tokio::time::timeout_at(deadline, self.read_message()).await {
                 Ok(Ok(message)) => {
