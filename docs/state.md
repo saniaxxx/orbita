@@ -128,10 +128,18 @@ Sber — `.111`. CT112 `orbita-strata` удалён; Strata/Qwen4/Inkling на P
   `turn_in_session` удалены; модель → deterministic executor, иначе Hermes.
   Модель `/opt/orbita/models/intent-v1` (ONNX SHA256 `8fd85486…435144a`),
   drop-in `50-intent-model.conf`, `INTENT_MODEL_THRESHOLD=0.50`.
+- Вход модели нормализуется в нижний регистр с `ё→е` (как в датасете), иначе
+  `статус NAS` давал confidence 0,38/domain none, а `статус nas` — 0,81/nas.
+  Если domain-голова вернула `none`, семейство берётся из префикса intent
+  (`nas_status` → `nas`).
 - Журнал промахов `/var/lib/orbita/intent-misses.jsonl` (`INTENT_JOURNAL_PATH`):
   `model_none`, `low_confidence`, `no_canonical`, `no_executor`,
   `core_fallback`; `ReadWritePaths=/var/lib/orbita`. Проверено на
-  `статус nas` → `nas_status` и `закрой ворота` → `none` + `core_fallback`.
+  `статус NAS` → «NAS выключен.», `закрой ворота` → `none` + `core_fallback`;
+  dry run `включи свет в детской` и не пишет журнал.
+- L3 (06.12, после передеплоя): живые `/process`-ходы не увеличивают журнал,
+  кроме реальных промахов; `поставь таймер…` доходит до планировщика, но он
+  падает из-за отсутствия CLI `openclaw` (см. §8).
 - Адаптер держит `Arc<dyn IntentClassifier>`: прод — `IntentModel`, e2e-тесты
   — табличный stub с теми же метками; артефакт модели в git не входит.
 - Контекстный гейт: если для сессии взведено подтверждение выключения NAS,
@@ -180,6 +188,10 @@ Sber — `.111`. CT112 `orbita-strata` удалён; Strata/Qwen4/Inkling на P
 - Hermes/9B не вызывает MCP-инструменты сам; сложные TV/поисковые фразы могут
   уйти в ядро и получить отказ. Для явных команд есть fast paths.
 - Поиск озвучивает первый сниппет; выбор результата можно улучшать.
+- Таймеры/напоминания: после Hermes-cutover на CT111 нет CLI `openclaw`
+  (`OPENCLAW_BIN=/bin/openclaw`), поэтому `OpenClawCliScheduler` отвечает
+  «Не получилось поставить напоминание.» Нужен нативный Rust-планировщик
+  адаптера или планировщик Hermes (D-26).
 - TCL после пересоздания CT111 требует сохранить
   `/etc/orbita/tv/tcl_gostinaya/` (cert/key), иначе pairing заново.
 - Старый `orbita-agent`/`orbita-processor`/`orbita-tts`/`orbita-glagol` —

@@ -522,7 +522,10 @@ async fn model_turn(
     dry_run: bool,
 ) -> Option<TurnResult> {
     let model = state.intent_model.as_ref()?;
-    let prediction = match model.classify(&event.text) {
+    // Training data is lowercased with `ё` folded to `е`; keep inference in
+    // the same alphabet ("статус NAS" and "статус nas" must agree).
+    let normalized = event.text.to_lowercase().replace('ё', "е");
+    let prediction = match model.classify(&normalized) {
         Ok(prediction) => prediction,
         Err(error) => {
             warn!(error = format!("{error:#}"), "intent model failed");
@@ -557,7 +560,14 @@ async fn model_turn(
     };
     let mut local = event.clone();
     local.text = canonical;
-    let result = match prediction.domain.as_str() {
+    // The intent name encodes its family; use it when the domain head
+    // disagrees (seen as `nas_status` + domain `none`).
+    let domain = if prediction.domain == "none" {
+        intent_domain(&prediction.intent)
+    } else {
+        prediction.domain.as_str()
+    };
+    let result = match domain {
         "light" => home_turn(state, &local, dry_run).await,
         "cover" => curtain_turn(state, &local, dry_run).await,
         "tv" => tv_turn(state, &local, dry_run).await,
@@ -573,6 +583,15 @@ async fn model_turn(
         log_journal(state, event, "no_executor", Some(&prediction), None);
     }
     result
+}
+
+/// Family encoded in an intent label (`nas_status` → `nas`).
+fn intent_domain(intent: &str) -> &str {
+    let prefix = intent.split('_').next().unwrap_or("");
+    match prefix {
+        "light" | "cover" | "tv" | "timer" | "reminder" | "nas" | "station" | "search" => prefix,
+        _ => "none",
+    }
 }
 
 fn planned(text: &str) -> TurnResult {
@@ -687,7 +706,11 @@ fn canonical_text(prediction: &Prediction, original: &str) -> Option<String> {
         },
         "tv_on" => format!("включи {device}{area}"),
         "tv_off" => format!("выключи {device}{area}"),
-        "timer_start" => format!("таймер на {}", duration?),
+        // The timer parser understands free wording; if the model did not
+        // expose a duration slot, keep the original phrase for the executor.
+        "timer_start" => duration
+            .map(|duration| format!("таймер на {duration}"))
+            .unwrap_or_else(|| original.to_owned()),
         "timer_cancel" => "отмени таймер".to_owned(),
         "timer_status" => "статус таймера".to_owned(),
         "nas_on" => "включи nas".to_owned(),
