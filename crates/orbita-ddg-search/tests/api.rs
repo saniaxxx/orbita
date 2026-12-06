@@ -14,9 +14,9 @@ use http_body_util::BodyExt;
 use serde_json::Value;
 use tower::ServiceExt;
 
-use orbita_yandex_search::clock::MockClock;
-use orbita_yandex_search::engine::{EngineError, RawResult, SearchEngine};
-use orbita_yandex_search::{AppState, Config, build_router};
+use orbita_ddg_search::clock::MockClock;
+use orbita_ddg_search::engine::{EngineError, RawResult, SearchEngine};
+use orbita_ddg_search::{AppState, Config, build_router};
 
 struct FakeEngine {
     calls: AtomicUsize,
@@ -65,7 +65,7 @@ fn config(rate_limit_per_min: u32, max_results: usize) -> Config {
         cache_ttl: Duration::from_secs(60),
         cache_max: 16,
         rate_limit_per_min,
-        lr: None,
+        kl: "wt-wt".to_owned(),
     }
 }
 
@@ -134,13 +134,26 @@ async fn missing_or_blank_query_is_400() {
 }
 
 #[tokio::test]
-async fn captcha_maps_to_503() {
-    let engine = FakeEngine::new(vec![Err(EngineError::Captcha)]);
+async fn an_overlong_query_is_400_without_an_upstream_call() {
+    let engine = FakeEngine::new(vec![]);
+    let clock = Arc::new(MockClock::new(0));
+    let app = router(&config(60, 10), engine.clone(), clock);
+
+    let long = "a".repeat(500);
+    let response = get(app, &format!("/search?q={long}")).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(response).await["error"], "bad_request");
+    assert_eq!(engine.calls(), 0, "DDG never sees an overlong query");
+}
+
+#[tokio::test]
+async fn challenge_maps_to_503() {
+    let engine = FakeEngine::new(vec![Err(EngineError::Challenge)]);
     let clock = Arc::new(MockClock::new(0));
     let app = router(&config(60, 10), engine, clock);
     let response = get(app, "/search?q=weather").await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(body_json(response).await["error"], "captcha");
+    assert_eq!(body_json(response).await["error"], "challenge");
 }
 
 #[tokio::test]
@@ -246,6 +259,22 @@ async fn empty_results_are_returned_and_not_cached() {
 }
 
 #[tokio::test]
+async fn errors_are_not_cached() {
+    let engine = FakeEngine::new(vec![
+        Err(EngineError::Challenge),
+        Ok(vec![result("Первый", "https://a.example", "сниппет")]),
+    ]);
+    let clock = Arc::new(MockClock::new(0));
+    let app = router(&config(60, 10), engine.clone(), clock);
+
+    let first = get(app.clone(), "/search?q=weather").await;
+    assert_eq!(first.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let second = get(app.clone(), "/search?q=weather").await;
+    assert_eq!(second.status(), StatusCode::OK);
+    assert_eq!(engine.calls(), 2, "a failed search is not cached");
+}
+
+#[tokio::test]
 async fn health_reports_ok() {
     let engine = FakeEngine::new(vec![]);
     let clock = Arc::new(MockClock::new(0));
@@ -254,5 +283,5 @@ async fn health_reports_ok() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = body_json(response).await;
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["service"], "yandex-search");
+    assert_eq!(body["service"], "ddg-search");
 }

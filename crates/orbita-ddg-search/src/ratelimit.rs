@@ -1,10 +1,10 @@
-//! A token-bucket rate limiter for outgoing Yandex requests.
+//! A token-bucket rate limiter for outgoing DuckDuckGo requests.
 //!
 //! The bucket starts full (`RATE_LIMIT_PER_MIN` tokens) and refills at
 //! `RATE_LIMIT_PER_MIN` requests per minute. When it is empty the request is
 //! refused with 429 instead of being queued: a queue would make the station
 //! wait behind an already-blocked upstream, and a refused request never
-//! reaches Yandex, so it cannot deepen a block.
+//! reaches DuckDuckGo, so it cannot deepen a block.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

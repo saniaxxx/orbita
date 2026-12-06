@@ -3,7 +3,7 @@
 //! Only successful responses are cached; errors are never stored. The cache
 //! is intentionally minimal: one `Mutex`, a `HashMap` and an insertion-order
 //! queue for eviction. A search service is low-traffic and the whole point is
-//! to spare Yandex repeated identical requests, not to be a general cache.
+//! to spare DuckDuckGo repeated identical requests, not to be a general cache.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};

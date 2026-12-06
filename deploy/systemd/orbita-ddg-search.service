@@ -1,5 +1,5 @@
 [Unit]
-Description=orbita-yandex-search: Yandex-only JSON search API (SearXNG drop-in)
+Description=orbita-ddg-search: DuckDuckGo HTML JSON search API (SearXNG drop-in)
 After=network-online.target
 Wants=network-online.target
 
@@ -13,9 +13,9 @@ Environment=MAX_RESULTS=10
 Environment=CACHE_TTL_SECS=300
 Environment=CACHE_MAX_ENTRIES=256
 Environment=RATE_LIMIT_PER_MIN=20
-# Optional: add a region, e.g. Environment=YANDEX_LR=213. The audited touch
-# request shape omits `lr`; set it only if regional results are wanted.
-ExecStart=/opt/orbita/target/release/orbita-yandex-search
+# DuckDuckGo region: wt-wt = all regions, ru-ru = Russia, us-en = US English.
+Environment=DDG_KL=wt-wt
+ExecStart=/opt/orbita/target/release/orbita-ddg-search
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=15

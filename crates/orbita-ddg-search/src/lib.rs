@@ -1,18 +1,19 @@
-//! Minimal Yandex-only search API — a drop-in replacement for the SearXNG
-//! JSON endpoint that `orbita-mcp-search` consumes.
+//! Minimal DuckDuckGo search API — a drop-in replacement for the SearXNG JSON
+//! endpoint that `orbita-mcp-search` consumes.
 //!
 //! `GET /search?q=…&format=json` returns
 //! `{"results":[{"title","url","content"}]}`; `GET /health` reports liveness.
-//! Upstream captcha and refusals surface as 503 with a machine-readable
-//! `{"error":"captcha"|"blocked"}` body; failures never retry and never try
-//! to defeat Yandex's controls. See `README.md` for the limitations.
+//! A DDG bot challenge (`202`/captcha page) or refusal (`403`/`429`) surfaces
+//! as 503 with a machine-readable `{"error":"challenge"|"blocked"}` body;
+//! failures never retry and never try to defeat DuckDuckGo's controls. See
+//! `README.md` for the limitations.
 
 pub mod cache;
 pub mod clock;
+pub mod ddg;
 pub mod engine;
 pub mod parse;
 pub mod ratelimit;
-pub mod yandex;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,8 +30,12 @@ use serde_json::json;
 
 use crate::cache::TtlCache;
 use crate::clock::{Clock, SystemClock};
+use crate::ddg::DEFAULT_KL;
 use crate::engine::{EngineError, RawResult, SearchEngine};
 use crate::ratelimit::RateLimiter;
+
+/// DuckDuckGo rejects queries of 500 characters or more.
+const MAX_QUERY_CHARS: usize = 499;
 
 /// Settings read from the environment.
 #[derive(Debug, Clone)]
@@ -42,9 +47,8 @@ pub struct Config {
     pub cache_ttl: Duration,
     pub cache_max: usize,
     pub rate_limit_per_min: u32,
-    /// Optional Yandex region (`lr`). The audited touch request shape omits
-    /// it, so the default is unset.
-    pub lr: Option<String>,
+    /// DuckDuckGo region code (`kl`), e.g. `ru-ru` or `wt-wt` (all regions).
+    pub kl: String,
 }
 
 impl Config {
@@ -71,10 +75,11 @@ impl Config {
         if rate_limit_per_min == 0 {
             return Err("RATE_LIMIT_PER_MIN must be positive".to_owned());
         }
-        let lr = std::env::var("YANDEX_LR")
+        let kl = std::env::var("DDG_KL")
             .ok()
             .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty());
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| DEFAULT_KL.to_owned());
 
         Ok(Self {
             host: orbita_core::env_or("HOST", "0.0.0.0"),
@@ -84,7 +89,7 @@ impl Config {
             cache_ttl: Duration::from_secs(cache_ttl_secs),
             cache_max,
             rate_limit_per_min,
-            lr,
+            kl,
         })
     }
 }
@@ -154,6 +159,13 @@ async fn search(
         );
     };
     let query_len = query.chars().count();
+    if query_len > MAX_QUERY_CHARS {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "the query must be shorter than 500 characters (DuckDuckGo limit)",
+        );
+    }
     let limit = params
         .limit
         .unwrap_or(state.max_results)
@@ -175,7 +187,7 @@ async fn search(
     if !state.limiter.try_acquire() {
         tracing::warn!(
             query_len,
-            "local upstream rate limit reached; request not sent to Yandex"
+            "local upstream rate limit reached; request not sent to DuckDuckGo"
         );
         return error_response(
             StatusCode::TOO_MANY_REQUESTS,
@@ -207,20 +219,22 @@ async fn search(
                 "search failed"
             );
             match error {
-                EngineError::Captcha => error_response(
+                EngineError::Challenge => error_response(
                     StatusCode::SERVICE_UNAVAILABLE,
-                    "captcha",
-                    "Yandex issued a captcha challenge; the request was not retried",
+                    "challenge",
+                    "DuckDuckGo issued a bot challenge (HTTP 202); the request was not retried",
                 ),
                 EngineError::Blocked(detail) => error_response(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "blocked",
-                    &format!("Yandex blocked the request ({detail}); the request was not retried"),
+                    &format!(
+                        "DuckDuckGo blocked the request ({detail}); the request was not retried"
+                    ),
                 ),
                 EngineError::Upstream(detail) => error_response(
                     StatusCode::BAD_GATEWAY,
                     "upstream",
-                    &format!("Yandex request failed: {detail}"),
+                    &format!("DuckDuckGo request failed: {detail}"),
                 ),
             }
         }
@@ -230,7 +244,7 @@ async fn search(
 async fn health() -> Json<serde_json::Value> {
     Json(json!({
         "status": "ok",
-        "service": "yandex-search",
+        "service": "ddg-search",
         "version": env!("CARGO_PKG_VERSION"),
     }))
 }
@@ -260,8 +274,8 @@ fn error_response(status: StatusCode, code: &str, message: &str) -> Response {
         .into_response()
 }
 
-/// Cache key: whitespace-normalized query. Yandex treats extra whitespace as
-/// the same query, so two spellings must share one cache entry.
+/// Cache key: whitespace-normalized query. DuckDuckGo treats extra whitespace
+/// as the same query, so two spellings must share one cache entry.
 fn normalize_query(query: &str) -> String {
     query.split_whitespace().collect::<Vec<_>>().join(" ")
 }

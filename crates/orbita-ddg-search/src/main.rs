@@ -2,8 +2,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use orbita_yandex_search::yandex::YandexEngine;
-use orbita_yandex_search::{AppState, Config, build_router};
+use orbita_ddg_search::ddg::DdgEngine;
+use orbita_ddg_search::{AppState, Config, build_router};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -11,8 +11,8 @@ async fn main() -> Result<()> {
 
     let config = Config::from_env().map_err(anyhow::Error::msg)?;
     let engine = Arc::new(
-        YandexEngine::new(config.timeout, config.lr.clone())
-            .context("building the Yandex HTTP client")?,
+        DdgEngine::new(config.timeout, config.kl.clone())
+            .context("building the DuckDuckGo HTTP client")?,
     );
     let state = Arc::new(AppState::new(&config, engine));
     let app = build_router(state);
@@ -29,8 +29,8 @@ async fn main() -> Result<()> {
         max_results = config.max_results,
         cache_ttl_secs = config.cache_ttl.as_secs(),
         rate_limit_per_min = config.rate_limit_per_min,
-        lr = config.lr.as_deref().unwrap_or(""),
-        "yandex-search listening"
+        kl = config.kl.as_str(),
+        "ddg-search listening"
     );
 
     axum::serve(

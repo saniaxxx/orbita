@@ -1,13 +1,13 @@
 [package]
-name = "orbita-yandex-search"
+name = "orbita-ddg-search"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Minimal Yandex-only search API, a drop-in replacement for SearXNG's JSON endpoint"
+description = "Minimal DuckDuckGo HTML search API, a drop-in replacement for SearXNG's JSON endpoint"
 
 [[bin]]
-name = "orbita-yandex-search"
+name = "orbita-ddg-search"
 path = "src/main.rs"
 
 [dependencies]
@@ -16,10 +16,9 @@ async-trait.workspace = true
 axum.workspace = true
 orbita-core = { path = "../orbita-core" }
 regex.workspace = true
-# `cookies` is the cookie jar the touch session needs; `http2` stays off so the
-# client offers only HTTP/1.1 in ALPN (an audited requirement of the Yandex
-# touch endpoint, see README).
-reqwest = { workspace = true, features = ["cookies"] }
+# No cookie jar is needed: DuckDuckGo's no-JS HTML endpoint does not require a
+# session for the first result page. See README for the 202/challenge limits.
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
