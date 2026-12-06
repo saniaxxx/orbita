@@ -185,6 +185,10 @@ fn light(id: &str, room: &str) -> HomeDevice {
         aliases: Vec::new(),
         state: json!({"on_off": false}),
         writable: vec!["on_off".into()],
+        stale: false,
+        available: true,
+        error: None,
+        updated_ms: 0,
     }
 }
 
@@ -196,6 +200,10 @@ fn curtain(id: &str, room: &str, alias: &str) -> HomeDevice {
         aliases: vec![alias.into()],
         state: json!({"position": 50}),
         writable: vec!["position".into(), "stop".into()],
+        stale: false,
+        available: true,
+        error: None,
+        updated_ms: 0,
     }
 }
 
@@ -410,6 +418,30 @@ async fn home_intent_uses_the_room_of_the_station() {
     let reply = process(&url, None, "выключи свет").await;
     assert_eq!(reply["text"], "Выключаю свет.");
     assert_eq!(home.calls.lock().unwrap()[0].2, json!(false));
+}
+
+#[tokio::test]
+async fn home_health_reads_the_state_without_the_core() {
+    let core = Arc::new(FakeCore::default());
+    let mut dead = light("light_kitchen", "кухня");
+    dead.available = false;
+    dead.error = Some("timeout".into());
+    let mut on = light("light_kids", "детская");
+    on.state = json!({"on_off": true});
+    let home = Arc::new(FakeHome {
+        devices: vec![on, dead],
+        calls: Mutex::new(Vec::new()),
+    });
+    let url = serve_home(core.clone(), home.clone()).await;
+
+    let reply = process(&url, None, "что не так дома?").await;
+    assert_eq!(
+        reply["text"],
+        "Не отвечают: кухня (light). Включён свет: детская."
+    );
+    assert!(reply["directives"].as_array().unwrap().is_empty());
+    assert!(home.calls.lock().unwrap().is_empty());
+    assert!(core.events.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

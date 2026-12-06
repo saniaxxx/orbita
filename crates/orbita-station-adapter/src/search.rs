@@ -15,12 +15,22 @@ const SEARCH_TERMS: &[&str] = &[
     "погода",
     "погоду",
     "погодой",
+    "температура",
+    "температуру",
+    "осадки",
+    "ветер",
     "курс",
     "курса",
+    "котировки",
+    "биржа",
+    "доллар",
+    "доллара",
+    "евро",
     "новости",
     "новостей",
     "пробки",
     "пробках",
+    "пробку",
     "расписание",
     "расписания",
     "цена",
@@ -91,30 +101,152 @@ impl SearchFastPath {
             self.commands
                 .search(&query, 3)
                 .await
-                .map(|raw| answer_from_results(&raw)),
+                .map(|raw| answer_from_results(&raw, &query)),
         )
     }
 }
 
 /// `orbita-mcp-search` formats results as numbered blocks: title, URL, snippet.
-/// Speak only the first snippet; titles/URLs are noise in a voice reply.
-fn answer_from_results(raw: &str) -> String {
-    let first = raw.split("\n\n").next().unwrap_or(raw).trim();
-    let lines: Vec<&str> = first
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    if let Some(snippet) = lines.get(2)
-        && !snippet.is_empty()
-        && !snippet.starts_with("http")
-    {
-        return format!("Поиск: {snippet}");
+/// Pick the most voice-friendly snippet instead of blindly the first one:
+/// navigation blurbs and cookie notices are common in the top result.
+fn answer_from_results(raw: &str, query: &str) -> String {
+    let query = query.to_lowercase().replace('ё', "е");
+    let mut best: Option<(i32, String)> = None;
+    for (index, block) in raw.split("\n\n").enumerate() {
+        let lines: Vec<&str> = block
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        let title = lines.first().copied().unwrap_or("");
+        let snippet = lines
+            .iter()
+            .skip(2)
+            .filter(|line| !line.starts_with("http"))
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let candidate = if snippet.is_empty() { title } else { &snippet };
+        if candidate.is_empty() {
+            continue;
+        }
+        let score = snippet_score(candidate, &query) - index as i32;
+        if best
+            .as_ref()
+            .is_none_or(|(best_score, _)| score > *best_score)
+        {
+            best = Some((score, candidate.to_owned()));
+        }
     }
-    lines
-        .first()
-        .map(|title| format!("Поиск: {title}"))
-        .unwrap_or_else(|| "Поиск не дал результатов.".to_owned())
+    match best {
+        Some((_, snippet)) => {
+            let spoken = if query.contains("погод") || query.contains("температур") {
+                weather_forecast(&snippet).unwrap_or_else(|| truncate_spoken(&snippet))
+            } else {
+                truncate_spoken(&snippet)
+            };
+            format!("Поиск: {spoken}")
+        }
+        None => "Поиск не дал результатов.".to_owned(),
+    }
+}
+
+/// A weather snippet often starts with a warning and only later gives the
+/// forecast. Speak the forecast sentence, not the warning.
+fn weather_forecast(text: &str) -> Option<String> {
+    let sentence = text.split(". ").find(|sentence| {
+        sentence.contains('°') || sentence.to_lowercase().contains("температур")
+    })?;
+    let sentence = sentence
+        .split_once(": ")
+        .filter(|(prefix, _)| {
+            prefix
+                .chars()
+                .all(|character| character.is_ascii_digit() || character == ':')
+        })
+        .map_or(sentence, |(_, rest)| rest);
+    let sentence = sentence.trim_end_matches('.').trim();
+    let lower = sentence.to_lowercase();
+    let forecast = if lower.starts_with("сейчас") || lower.starts_with("температура")
+    {
+        format!("{sentence}.")
+    } else {
+        format!("Сейчас {sentence}.")
+    };
+    Some(truncate_spoken(&forecast))
+}
+
+fn snippet_score(text: &str, query: &str) -> i32 {
+    let lower = text.to_lowercase();
+    let mut score = i32::from((20..=400).contains(&text.len()));
+    if text.chars().any(|character| character.is_ascii_digit()) {
+        score += 2;
+    }
+    for marker in [
+        "°",
+        "градус",
+        "температур",
+        "ветер",
+        "осадк",
+        "давлен",
+        "влажност",
+    ] {
+        if lower.contains(marker) {
+            score += 3;
+        }
+    }
+    for marker in ["руб", "доллар", "евро", "курс", "котиров"] {
+        if lower.contains(marker) {
+            score += 3;
+        }
+    }
+    if (query.contains("погод") || query.contains("температур")) && !query.contains("предупрежд")
+    {
+        if lower.contains("предупрежд") || lower.contains("гидрометцентр") {
+            score -= 5;
+        }
+        if lower.contains('°') {
+            score += 4;
+        }
+    }
+    for noise in [
+        "перейти",
+        "подробнее",
+        "читать",
+        "войти",
+        "регистрац",
+        "cookie",
+        "©",
+        "реклама",
+    ] {
+        if lower.contains(noise) {
+            score -= 4;
+        }
+    }
+    score
+}
+
+/// Voice replies stay short; cut at a sentence boundary when possible.
+fn truncate_spoken(text: &str) -> String {
+    const LIMIT: usize = 240;
+    if text.chars().count() <= LIMIT {
+        return text.to_owned();
+    }
+    let mut end = 0;
+    for (index, character) in text.char_indices() {
+        if matches!(character, '.' | '!' | '?') && index > 80 {
+            end = index + character.len_utf8();
+            break;
+        }
+        if index >= LIMIT {
+            end = index;
+            break;
+        }
+    }
+    if end == 0 {
+        end = LIMIT.min(text.len());
+    }
+    format!("{}…", text[..end].trim_end())
 }
 
 #[cfg(test)]
@@ -125,6 +257,8 @@ mod tests {
     fn recognizes_time_sensitive_questions() {
         assert!(looks_like_search("какая сегодня погода в Москве?"));
         assert!(looks_like_search("какой курс доллара"));
+        assert!(looks_like_search("температура на завтра"));
+        assert!(looks_like_search("какие пробки на дорогах"));
         assert!(!looks_like_search("включи свет в гостиной"));
         assert!(!looks_like_search("кто такой Пушкин"));
     }
@@ -132,6 +266,39 @@ mod tests {
     #[test]
     fn speaks_the_first_snippet() {
         let raw = "1. Погода в Москве\nhttps://example.test\nСейчас −8°, пасмурно.\n\n2. Другое\nhttps://example.test/2\nНет.";
-        assert_eq!(answer_from_results(raw), "Поиск: Сейчас −8°, пасмурно.");
+        assert_eq!(
+            answer_from_results(raw, "какая погода"),
+            "Поиск: Сейчас −8°, пасмурно."
+        );
+    }
+
+    #[test]
+    fn skips_a_navigation_blurb() {
+        let raw = "1. Погода\nhttps://example.test\nПерейти на сайт и читать подробнее.\n\n2. Прогноз\nhttps://example.test/2\nСейчас −8°, пасмурно, ветер 3 м/с.";
+        assert_eq!(
+            answer_from_results(raw, "какая погода"),
+            "Поиск: Сейчас −8°, пасмурно, ветер 3 м/с."
+        );
+    }
+
+    #[test]
+    fn speaks_the_forecast_after_a_weather_warning() {
+        let raw = "1. Погода\nhttps://example.test\nПредупреждение Гидрометцентра. Действует до 7 декабря. 07:00: −4°, пасмурно, ощущается как −10°.";
+        assert_eq!(
+            answer_from_results(raw, "какая погода"),
+            "Поиск: Сейчас −4°, пасмурно, ощущается как −10°."
+        );
+    }
+
+    #[test]
+    fn truncates_a_long_snippet_at_a_sentence() {
+        let long = format!(
+            "{} Первое предложение. {}",
+            "слово ".repeat(40),
+            "хвост ".repeat(40)
+        );
+        let spoken = truncate_spoken(&long);
+        assert!(spoken.ends_with('…'));
+        assert!(spoken.chars().count() <= 242);
     }
 }

@@ -41,6 +41,43 @@ pub struct HomeDevice {
     pub state: Value,
     #[serde(default)]
     pub writable: Vec<String>,
+    /// Age signal from home-MCP; retained Wiren Board state goes quiet.
+    #[serde(default)]
+    pub stale: bool,
+    /// A value has been reported and there is no `meta/error`.
+    #[serde(default = "available_default")]
+    pub available: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub updated_ms: u64,
+}
+
+fn available_default() -> bool {
+    true
+}
+
+/// «что не так дома?» and close paraphrases. A diagnostic command, not a
+/// device action: it only reads home-MCP and never publishes anything.
+pub fn looks_like_home_health(text: &str) -> bool {
+    let normalized = text.to_lowercase().replace('ё', "е");
+    let phrase: Vec<&str> = normalized
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let phrase = phrase.join(" ");
+    matches!(
+        phrase.as_str(),
+        "что не так дома"
+            | "что не так с домом"
+            | "проверь дом"
+            | "проверь дом пожалуйста"
+            | "все ли в порядке дома"
+            | "все ли дома в порядке"
+            | "статус дома"
+            | "что с домом"
+            | "как дела дома"
+    )
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -129,6 +166,52 @@ impl HomeFastPath {
         let devices = self.commands.devices().await?;
         *cache = Some((Instant::now(), devices.clone()));
         Ok(devices)
+    }
+
+    /// Read-only home health for «что не так дома?». Never sends a command.
+    pub async fn health_summary(&self) -> Result<String> {
+        let devices = self.devices().await?;
+        if devices.is_empty() {
+            return Ok("Не вижу устройств дома.".to_owned());
+        }
+        let mut problems: Vec<String> = devices
+            .iter()
+            .filter(|device| {
+                !device.available || device.error.as_deref().is_some_and(|e| !e.is_empty())
+            })
+            .map(|device| format!("{} ({})", device.room, device.kind))
+            .collect();
+        problems.sort();
+        problems.dedup();
+
+        let mut lights_on: Vec<&str> = devices
+            .iter()
+            .filter(|device| {
+                device.kind == "light" && device.state.get("on_off") == Some(&json!(true))
+            })
+            .map(|device| device.room.as_str())
+            .collect();
+        lights_on.sort_unstable();
+        lights_on.dedup();
+
+        let mut parts = Vec::new();
+        if !problems.is_empty() {
+            let shown = problems
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            parts.push(format!("Не отвечают: {shown}."));
+        }
+        if !lights_on.is_empty() {
+            parts.push(format!("Включён свет: {}.", lights_on.join(", ")));
+        }
+        if parts.is_empty() {
+            Ok("Дом в порядке: все устройства отвечают, свет выключен.".to_owned())
+        } else {
+            Ok(parts.join(" "))
+        }
     }
 
     /// Resolve a phrase to one device and one capability. `None` means «not
@@ -278,6 +361,10 @@ mod tests {
             aliases: Vec::new(),
             state,
             writable: writable.iter().map(|item| (*item).to_owned()).collect(),
+            stale: false,
+            available: true,
+            error: None,
+            updated_ms: 0,
         }
     }
 
@@ -430,6 +517,34 @@ mod tests {
             HomeOutcome::Planned("Проверка: выключила бы свет.".into())
         );
         assert_eq!(plan.device_id, "a");
+        assert!(commands.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn recognizes_home_health_phrases() {
+        assert!(looks_like_home_health("Что не так дома?"));
+        assert!(looks_like_home_health("проверь дом, пожалуйста"));
+        assert!(looks_like_home_health("всё ли в порядке дома"));
+        assert!(!looks_like_home_health("включи свет в детской"));
+    }
+
+    #[tokio::test]
+    async fn health_summary_is_read_only() {
+        let mut dead = light("b", "кухня", &["on_off"], json!({}));
+        dead.available = false;
+        dead.error = Some("timeout".into());
+        let commands = home(
+            vec![
+                light("a", "детская", &["on_off"], json!({"on_off": true})),
+                dead,
+            ],
+            None,
+        );
+        let summary = path(commands.clone()).health_summary().await.unwrap();
+        assert_eq!(
+            summary,
+            "Не отвечают: кухня (light). Включён свет: детская."
+        );
         assert!(commands.calls.lock().unwrap().is_empty());
     }
 }

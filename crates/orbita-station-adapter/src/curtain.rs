@@ -237,6 +237,10 @@ mod tests {
             aliases: vec![alias.into()],
             state: json!({"position": 50}),
             writable: vec!["position".into(), "stop".into()],
+            stale: false,
+            available: true,
+            error: None,
+            updated_ms: 0,
         }
     }
 

@@ -357,6 +357,35 @@ async fn turn_in_session(
         return result;
     }
 
+    // «Что не так дома?» is an explicit read-only diagnostic. It has no model
+    // label yet (the next dataset revision will add one); meanwhile the exact
+    // command reads home-MCP and never publishes a device command.
+    if crate::home::looks_like_home_health(&event.text)
+        && let Some(home) = state.home.as_deref()
+    {
+        let result = match home.health_summary().await {
+            Ok(text) => TurnResult {
+                text,
+                directives: Vec::new(),
+                route: "home_health",
+                first_part_ms: None,
+                should_listen: false,
+            },
+            Err(error) => {
+                warn!(error = format!("{error:#}"), "home health failed");
+                TurnResult {
+                    text: "Не получилось проверить дом.".to_owned(),
+                    directives: Vec::new(),
+                    route: "home_health_error",
+                    first_part_ms: None,
+                    should_listen: false,
+                }
+            }
+        };
+        log_turn(&event, &result, started);
+        return result;
+    }
+
     // Model-only routing: the multi-head model is the parser. A confident
     // prediction runs through the deterministic executor; everything else is
     // the core's job and is recorded in the miss journal. The regex fast
