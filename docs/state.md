@@ -45,7 +45,7 @@
 - TS-quasar и SearXNG на CT107 остановлены; CT107 удалён 05.12.2026.
   `orbita-mcp-search` переключён на `orbita-ddg-search` (`127.0.0.1:8888`),
   см. §2c. Yandex HTML-вариант сохранён в `feat/yandex-search` (капча с
-  домашнего IP), DDG — в `feat/ddg-search` (не закоммичен).
+  домашнего IP), DDG влит в `main` коммитом `ffc2bd0`.
 - Backup NPM LXC: `/var/lib/vz/dump/vzdump-lxc-103-2026_12_05-11_52_21.tar.zst`;
   файловый backup `/root/npm-backup-20261205`. Rollback станции:
   `/etc/hosts.orbita-backup-before-npm2` → reboot; NPM-хосты остаются.
@@ -175,10 +175,10 @@ llama — `/root/backup-llama-np-20261118/` на CT 100, конфиг OpenClaw �
 
 ## 2c. Поиск: DuckDuckGo (05.12.2026, L2 + L3 smoke)
 
-- Ветка `feat/ddg-search` (worktree `/Volumes/DATA/projects/orbita-ddg-search`,
-  изменения не закоммичены) — крейт `orbita-ddg-search`, drop-in замена
-  JSON-эндпоинта SearXNG. Ветка `feat/yandex-search` (коммит `96679fd`)
-  сохранена: Yandex touch SERP с домашнего IP отдаёт капчу.
+- Крейт `orbita-ddg-search` — drop-in замена JSON-эндпоинта SearXNG;
+  влит в `main` коммитом `ffc2bd0`, worktree удалён. Ветка
+  `feat/yandex-search` (коммит `96679fd`) сохранена: Yandex touch SERP
+  с домашнего IP отдаёт капчу.
 - Сервис установлен на CT111: `/opt/orbita/target/release/orbita-ddg-search`,
   юнит `orbita-ddg-search.service`, `127.0.0.1:8888` (drop-in
   `10-loopback.conf`), enabled/active. Кэш 300 с, rate limit 20/мин.
