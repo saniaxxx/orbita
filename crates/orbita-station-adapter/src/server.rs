@@ -719,10 +719,12 @@ fn canonical_text(prediction: &Prediction, original: &str) -> Option<String> {
         },
         "tv_on" => format!("включи {device}{area}"),
         "tv_off" => format!("выключи {device}{area}"),
-        // The timer parser understands free wording; if the model did not
-        // expose a duration slot, keep the original phrase for the executor.
+        // The timer parser understands free wording. The model sometimes puts
+        // the unit into AREA («1» + «минуту»), so validate the canonical
+        // phrase and fall back to the original utterance if it does not parse.
         "timer_start" => duration
             .map(|duration| format!("таймер на {duration}"))
+            .filter(|phrase| orbita_intents::timer(phrase).is_some())
             .unwrap_or_else(|| original.to_owned()),
         "timer_cancel" => "отмени таймер".to_owned(),
         "timer_status" => "статус таймера".to_owned(),
@@ -1332,6 +1334,28 @@ fn device_id(metadata: &Metadata, default_duid: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_timer_slots_fall_back_to_the_original() {
+        let prediction = Prediction {
+            intent: "timer_start".into(),
+            domain: "timer".into(),
+            confidence: 0.9,
+            slots: vec![
+                orbita_intent_model::Slot {
+                    label: "DURATION".into(),
+                    text: "1".into(),
+                },
+                orbita_intent_model::Slot {
+                    label: "AREA".into(),
+                    text: "минуту".into(),
+                },
+            ],
+        };
+        let canonical = canonical_text(&prediction, "поставь таймер на 1 минуту.").unwrap();
+        assert_eq!(canonical, "поставь таймер на 1 минуту.");
+        assert!(orbita_intents::timer(&canonical).is_some());
+    }
 
     #[test]
     fn nas_homophone_is_normalized_only_in_context() {

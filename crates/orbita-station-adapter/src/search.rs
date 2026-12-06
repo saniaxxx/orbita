@@ -47,6 +47,25 @@ pub fn looks_like_search(text: &str) -> bool {
         .any(|token| SEARCH_TERMS.contains(&token))
 }
 
+/// Weather pages only include the current temperature when asked for
+/// «сегодня»; «погода в Москве» returns page descriptions.
+fn search_query(text: &str) -> String {
+    let mut query = text
+        .trim()
+        .trim_end_matches('?')
+        .trim()
+        .to_lowercase()
+        .replace('ё', "е");
+    if query.contains("погод")
+        && !query.contains("сегодня")
+        && !query.contains("сейчас")
+        && !query.contains("завтра")
+    {
+        query.push_str(" сегодня");
+    }
+    query
+}
+
 #[async_trait]
 pub trait SearchCommands: Send + Sync {
     async fn search(&self, query: &str, limit: u32) -> Result<String>;
@@ -93,7 +112,7 @@ impl SearchFastPath {
         if !self.looks_like(text) {
             return None;
         }
-        let query = text.trim().trim_end_matches('?').trim().to_owned();
+        let query = search_query(text);
         if query.is_empty() {
             return None;
         }
@@ -111,52 +130,54 @@ impl SearchFastPath {
 /// navigation blurbs and cookie notices are common in the top result.
 fn answer_from_results(raw: &str, query: &str) -> String {
     let query = query.to_lowercase().replace('ё', "е");
-    let mut best: Option<(i32, String)> = None;
-    for (index, block) in raw.split("\n\n").enumerate() {
-        let lines: Vec<&str> = block
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect();
-        let title = lines.first().copied().unwrap_or("");
-        let snippet = lines
-            .iter()
-            .skip(2)
-            .filter(|line| !line.starts_with("http"))
-            .copied()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let candidate = if snippet.is_empty() { title } else { &snippet };
-        if candidate.is_empty() {
-            continue;
-        }
-        let score = snippet_score(candidate, &query) - index as i32;
-        if best
-            .as_ref()
-            .is_none_or(|(best_score, _)| score > *best_score)
-        {
-            best = Some((score, candidate.to_owned()));
-        }
+    let mut candidates: Vec<(i32, String)> = raw
+        .split("\n\n")
+        .enumerate()
+        .filter_map(|(index, block)| {
+            let lines: Vec<&str> = block
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect();
+            let title = lines.first().copied().unwrap_or("");
+            let snippet = lines
+                .iter()
+                .skip(2)
+                .filter(|line| !line.starts_with("http"))
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let candidate = if snippet.is_empty() { title } else { &snippet };
+            (!candidate.is_empty()).then(|| {
+                (
+                    snippet_score(candidate, &query) - index as i32,
+                    candidate.to_owned(),
+                )
+            })
+        })
+        .collect();
+    if candidates.is_empty() {
+        return "Поиск не дал результатов.".to_owned();
     }
-    match best {
-        Some((_, snippet)) => {
-            let spoken = if query.contains("погод") || query.contains("температур") {
-                weather_forecast(&snippet).unwrap_or_else(|| truncate_spoken(&snippet))
-            } else {
-                truncate_spoken(&snippet)
-            };
-            format!("Поиск: {spoken}")
+    candidates.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+
+    if query.contains("погод") || query.contains("температур") {
+        for (_, candidate) in &candidates {
+            if let Some(forecast) = weather_forecast(candidate) {
+                return format!("Поиск: {forecast}");
+            }
         }
-        None => "Поиск не дал результатов.".to_owned(),
+        return "Поиск: не нашла прогноз погоды. Уточните город.".to_owned();
     }
+    format!("Поиск: {}", truncate_spoken(&candidates[0].1))
 }
 
 /// A weather snippet often starts with a warning and only later gives the
 /// forecast. Speak the forecast sentence, not the warning.
 fn weather_forecast(text: &str) -> Option<String> {
-    let sentence = text.split(". ").find(|sentence| {
-        sentence.contains('°') || sentence.to_lowercase().contains("температур")
-    })?;
+    let sentence = text
+        .split(". ")
+        .find(|sentence| sentence.contains('°') || sentence.to_lowercase().contains("градус"))?;
     let sentence = sentence
         .split_once(": ")
         .filter(|(prefix, _)| {
@@ -264,6 +285,17 @@ mod tests {
     }
 
     #[test]
+    fn weather_queries_ask_for_today() {
+        assert_eq!(search_query("Погода в Москве?"), "погода в москве сегодня");
+        assert_eq!(search_query("какая погода"), "какая погода сегодня");
+        assert_eq!(
+            search_query("погода в Москве сегодня"),
+            "погода в москве сегодня"
+        );
+        assert_eq!(search_query("курс доллара"), "курс доллара");
+    }
+
+    #[test]
     fn speaks_the_first_snippet() {
         let raw = "1. Погода в Москве\nhttps://example.test\nСейчас −8°, пасмурно.\n\n2. Другое\nhttps://example.test/2\nНет.";
         assert_eq!(
@@ -287,6 +319,24 @@ mod tests {
         assert_eq!(
             answer_from_results(raw, "какая погода"),
             "Поиск: Сейчас −4°, пасмурно, ощущается как −10°."
+        );
+    }
+
+    #[test]
+    fn skips_a_forecast_page_blurb() {
+        let raw = "1. Погода\nhttps://example.test\nПогода в Москве на 14 дней, точные данные о температуре воздуха и ветре.";
+        assert_eq!(
+            answer_from_results(raw, "погода в москве"),
+            "Поиск: не нашла прогноз погоды. Уточните город."
+        );
+    }
+
+    #[test]
+    fn does_not_recite_a_generic_weather_blurb() {
+        let raw = "1. Погода\nhttps://example.test\nТемпература воздуха и воды, давление и влажность, скорость ветра.";
+        assert_eq!(
+            answer_from_results(raw, "какая погода"),
+            "Поиск: не нашла прогноз погоды. Уточните город."
         );
     }
 
