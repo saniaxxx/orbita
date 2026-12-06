@@ -1,0 +1,927 @@
+{
+  "generated_from": "home-rack/data/rack.js",
+  "generated_at": "2026-12-06T13:48:13.779Z",
+  "caveats": [
+    "aliases выведены из названий помещений и меток orbita, голосом не проверялись",
+    "кондиционеров и управляемых розеток в документации нет",
+    "климат: только датчики; котёл и вентиляция не подключены",
+    "id внешних систем (MQTT) намеренно не включены"
+  ],
+  "scenes": [
+    {
+      "id": "scene.all_off",
+      "aliases": [
+        "выключить всё",
+        "всё выключить"
+      ],
+      "planned": true,
+      "note": "мастер-выключатель №5 на вход контроллера, правило wb-rules; в панели пока не заведён"
+    }
+  ],
+  "devices": [
+    {
+      "id": "light.wb158.channel_1",
+      "room": "Душевая",
+      "kind": "light",
+      "aliases": [
+        "Душевая",
+        "свет Душевая",
+        "Душевая свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mdm3_158",
+        "modbus_addr": 158,
+        "channel": "Channel 1",
+        "pair": 6
+      },
+      "capabilities": [
+        "on_off",
+        "brightness"
+      ],
+      "managed": true,
+      "note": "Диммер, 3 канала; пары 6–8 → Channel 1–3: душевая, столовая, туалет спальни. Названия — метки orbita (deploy/home/home.json); сверить meta/name"
+    },
+    {
+      "id": "light.wb158.channel_2",
+      "room": "Столовая",
+      "kind": "light",
+      "aliases": [
+        "Столовая",
+        "свет Столовая",
+        "Столовая свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mdm3_158",
+        "modbus_addr": 158,
+        "channel": "Channel 2",
+        "pair": 7
+      },
+      "capabilities": [
+        "on_off",
+        "brightness"
+      ],
+      "managed": true,
+      "note": "Диммер, 3 канала; пары 6–8 → Channel 1–3: душевая, столовая, туалет спальни. Названия — метки orbita (deploy/home/home.json); сверить meta/name"
+    },
+    {
+      "id": "light.wb158.channel_3",
+      "room": "Туалет спальни",
+      "kind": "light",
+      "aliases": [
+        "Туалет спальни",
+        "свет Туалет спальни",
+        "Туалет спальни свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mdm3_158",
+        "modbus_addr": 158,
+        "channel": "Channel 3",
+        "pair": 8
+      },
+      "capabilities": [
+        "on_off",
+        "brightness"
+      ],
+      "managed": true,
+      "note": "Диммер, 3 канала; пары 6–8 → Channel 1–3: душевая, столовая, туалет спальни. Названия — метки orbita (deploy/home/home.json); сверить meta/name"
+    },
+    {
+      "id": "light.wb169.channel_1",
+      "room": "Коридор",
+      "kind": "light",
+      "aliases": [
+        "Коридор",
+        "свет Коридор",
+        "Коридор свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mdm3_169",
+        "modbus_addr": 169,
+        "channel": "Channel 1",
+        "pair": 9
+      },
+      "capabilities": [
+        "on_off",
+        "brightness"
+      ],
+      "managed": true,
+      "note": "Диммер, 3 канала; пары 9–11 → Channel 1–3: коридор, туалет, сауна. Названия — метки orbita; сверить meta/name"
+    },
+    {
+      "id": "light.wb169.channel_2",
+      "room": "Туалет",
+      "kind": "light",
+      "aliases": [
+        "Туалет",
+        "свет Туалет",
+        "Туалет свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mdm3_169",
+        "modbus_addr": 169,
+        "channel": "Channel 2",
+        "pair": 10
+      },
+      "capabilities": [
+        "on_off",
+        "brightness"
+      ],
+      "managed": true,
+      "note": "Диммер, 3 канала; пары 9–11 → Channel 1–3: коридор, туалет, сауна. Названия — метки orbita; сверить meta/name"
+    },
+    {
+      "id": "light.wb169.channel_3",
+      "room": "Сауна",
+      "kind": "light",
+      "aliases": [
+        "Сауна",
+        "свет Сауна",
+        "Сауна свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mdm3_169",
+        "modbus_addr": 169,
+        "channel": "Channel 3",
+        "pair": 11
+      },
+      "capabilities": [
+        "on_off",
+        "brightness"
+      ],
+      "managed": true,
+      "note": "Диммер, 3 канала; пары 9–11 → Channel 1–3: коридор, туалет, сауна. Названия — метки orbita; сверить meta/name"
+    },
+    {
+      "id": "light.wb124.k1",
+      "room": "Остров",
+      "kind": "light",
+      "aliases": [
+        "Остров",
+        "свет Остров",
+        "Остров свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mr6cv3_124",
+        "modbus_addr": 124,
+        "channel": "K1",
+        "pair": 12
+      },
+      "capabilities": [
+        "on_off"
+      ],
+      "managed": true,
+      "note": "Релейный модуль, 6 каналов; пары 12–17 → K1–K6: остров, кухня, тамбур, прихожая, котельная, кладовка. Метки orbita"
+    },
+    {
+      "id": "light.wb124.k2",
+      "room": "Кухня",
+      "kind": "light",
+      "aliases": [
+        "Кухня",
+        "свет Кухня",
+        "Кухня свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mr6cv3_124",
+        "modbus_addr": 124,
+        "channel": "K2",
+        "pair": 13
+      },
+      "capabilities": [
+        "on_off"
+      ],
+      "managed": true,
+      "note": "Релейный модуль, 6 каналов; пары 12–17 → K1–K6: остров, кухня, тамбур, прихожая, котельная, кладовка. Метки orbita"
+    },
+    {
+      "id": "light.wb124.k3",
+      "room": "Тамбур",
+      "kind": "light",
+      "aliases": [
+        "Тамбур",
+        "свет Тамбур",
+        "Тамбур свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mr6cv3_124",
+        "modbus_addr": 124,
+        "channel": "K3",
+        "pair": 14
+      },
+      "capabilities": [
+        "on_off"
+      ],
+      "managed": true,
+      "note": "Релейный модуль, 6 каналов; пары 12–17 → K1–K6: остров, кухня, тамбур, прихожая, котельная, кладовка. Метки orbita"
+    },
+    {
+      "id": "light.wb124.k4",
+      "room": "Прихожая",
+      "kind": "light",
+      "aliases": [
+        "Прихожая",
+        "свет Прихожая",
+        "Прихожая свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mr6cv3_124",
+        "modbus_addr": 124,
+        "channel": "K4",
+        "pair": 15
+      },
+      "capabilities": [
+        "on_off"
+      ],
+      "managed": true,
+      "note": "Релейный модуль, 6 каналов; пары 12–17 → K1–K6: остров, кухня, тамбур, прихожая, котельная, кладовка. Метки orbita"
+    },
+    {
+      "id": "light.wb124.k5",
+      "room": "Котельная",
+      "kind": "light",
+      "aliases": [
+        "Котельная",
+        "свет Котельная",
+        "Котельная свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mr6cv3_124",
+        "modbus_addr": 124,
+        "channel": "K5",
+        "pair": 16
+      },
+      "capabilities": [
+        "on_off"
+      ],
+      "managed": true,
+      "note": "Релейный модуль, 6 каналов; пары 12–17 → K1–K6: остров, кухня, тамбур, прихожая, котельная, кладовка. Метки orbita"
+    },
+    {
+      "id": "light.wb124.k6",
+      "room": "Кладовка",
+      "kind": "light",
+      "aliases": [
+        "Кладовка",
+        "свет Кладовка",
+        "Кладовка свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mr6cv3_124",
+        "modbus_addr": 124,
+        "channel": "K6",
+        "pair": 17
+      },
+      "capabilities": [
+        "on_off"
+      ],
+      "managed": true,
+      "note": "Релейный модуль, 6 каналов; пары 12–17 → K1–K6: остров, кухня, тамбур, прихожая, котельная, кладовка. Метки orbita"
+    },
+    {
+      "id": "light.wb105.k1",
+      "room": "Кабинет",
+      "kind": "light",
+      "aliases": [
+        "Кабинет",
+        "свет Кабинет",
+        "Кабинет свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mr6cv3_105",
+        "modbus_addr": 105,
+        "channel": "K1",
+        "pair": 18
+      },
+      "capabilities": [
+        "on_off"
+      ],
+      "managed": true,
+      "note": "Релейный модуль, 6 каналов; пары 18–23 → K1–K6: кабинет, спальня, прикроватный 1, прикроватный 2, гардероб, фасадный свет на доме. Метки orbita"
+    },
+    {
+      "id": "light.wb105.k2",
+      "room": "Спальня",
+      "kind": "light",
+      "aliases": [
+        "Спальня",
+        "свет Спальня",
+        "Спальня свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mr6cv3_105",
+        "modbus_addr": 105,
+        "channel": "K2",
+        "pair": 19
+      },
+      "capabilities": [
+        "on_off"
+      ],
+      "managed": true,
+      "note": "Релейный модуль, 6 каналов; пары 18–23 → K1–K6: кабинет, спальня, прикроватный 1, прикроватный 2, гардероб, фасадный свет на доме. Метки orbita"
+    },
+    {
+      "id": "light.wb105.k3",
+      "room": "Прикроватный 1",
+      "kind": "light",
+      "aliases": [
+        "Прикроватный 1",
+        "свет Прикроватный 1",
+        "Прикроватный 1 свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mr6cv3_105",
+        "modbus_addr": 105,
+        "channel": "K3",
+        "pair": 20
+      },
+      "capabilities": [
+        "on_off"
+      ],
+      "managed": true,
+      "note": "Релейный модуль, 6 каналов; пары 18–23 → K1–K6: кабинет, спальня, прикроватный 1, прикроватный 2, гардероб, фасадный свет на доме. Метки orbita"
+    },
+    {
+      "id": "light.wb105.k4",
+      "room": "Прикроватный 2",
+      "kind": "light",
+      "aliases": [
+        "Прикроватный 2",
+        "свет Прикроватный 2",
+        "Прикроватный 2 свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mr6cv3_105",
+        "modbus_addr": 105,
+        "channel": "K4",
+        "pair": 21
+      },
+      "capabilities": [
+        "on_off"
+      ],
+      "managed": true,
+      "note": "Релейный модуль, 6 каналов; пары 18–23 → K1–K6: кабинет, спальня, прикроватный 1, прикроватный 2, гардероб, фасадный свет на доме. Метки orbita"
+    },
+    {
+      "id": "light.wb105.k5",
+      "room": "Гардероб",
+      "kind": "light",
+      "aliases": [
+        "Гардероб",
+        "свет Гардероб",
+        "Гардероб свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mr6cv3_105",
+        "modbus_addr": 105,
+        "channel": "K5",
+        "pair": 22
+      },
+      "capabilities": [
+        "on_off"
+      ],
+      "managed": true,
+      "note": "Релейный модуль, 6 каналов; пары 18–23 → K1–K6: кабинет, спальня, прикроватный 1, прикроватный 2, гардероб, фасадный свет на доме. Метки orbita"
+    },
+    {
+      "id": "light.wb105.k6",
+      "room": "Фасадный свет (на доме)",
+      "kind": "light",
+      "aliases": [
+        "Фасадный свет (на доме)",
+        "свет Фасадный свет (на доме)",
+        "Фасадный свет (на доме) свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mr6cv3_105",
+        "modbus_addr": 105,
+        "channel": "K6",
+        "pair": 23
+      },
+      "capabilities": [
+        "on_off"
+      ],
+      "managed": true,
+      "note": "Релейный модуль, 6 каналов; пары 18–23 → K1–K6: кабинет, спальня, прикроватный 1, прикроватный 2, гардероб, фасадный свет на доме. Метки orbita"
+    },
+    {
+      "id": "light.wb93.k1",
+      "room": "Детская",
+      "kind": "light",
+      "aliases": [
+        "Детская",
+        "свет Детская",
+        "Детская свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mr6cv3_93",
+        "modbus_addr": 93,
+        "channel": "K1",
+        "pair": 24
+      },
+      "capabilities": [
+        "on_off"
+      ],
+      "managed": true,
+      "note": "Релейный модуль, 6 каналов; пары 24–29 → K1–K6: детская, гостиная, K3–K5 без названий (в HA закомментированы; на P3-18…20 выключателей нет), K6 — насос увлажнителя. Метки из HA владельца"
+    },
+    {
+      "id": "light.wb93.k2",
+      "room": "Гостиная",
+      "kind": "light",
+      "aliases": [
+        "Гостиная",
+        "свет Гостиная",
+        "Гостиная свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mr6cv3_93",
+        "modbus_addr": 93,
+        "channel": "K2",
+        "pair": 25
+      },
+      "capabilities": [
+        "on_off"
+      ],
+      "managed": true,
+      "note": "Релейный модуль, 6 каналов; пары 24–29 → K1–K6: детская, гостиная, K3–K5 без названий (в HA закомментированы; на P3-18…20 выключателей нет), K6 — насос увлажнителя. Метки из HA владельца"
+    },
+    {
+      "id": "humidifier.wb93.k6",
+      "room": "Насос увлажнителя (временно; позже перенести на другой канал — вход K6 займёт выключатель №50 через P3-21)",
+      "kind": "humidifier",
+      "aliases": [
+        "Насос увлажнителя (временно; позже перенести на другой канал — вход K6 займёт выключатель №50 через P3-21)",
+        "свет Насос увлажнителя (временно; позже перенести на другой канал — вход K6 займёт выключатель №50 через P3-21)",
+        "Насос увлажнителя (временно; позже перенести на другой канал — вход K6 займёт выключатель №50 через P3-21) свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mr6cv3_93",
+        "modbus_addr": 93,
+        "channel": "K6",
+        "pair": 29
+      },
+      "capabilities": [
+        "on_off"
+      ],
+      "managed": true,
+      "note": "насос увлажнителя, временно на этом канале"
+    },
+    {
+      "id": "humidifier.wb54.k4",
+      "room": "Клапан увлажнителя (сброс давления)",
+      "kind": "humidifier",
+      "aliases": [
+        "Клапан увлажнителя (сброс давления)",
+        "свет Клапан увлажнителя (сброс давления)",
+        "Клапан увлажнителя (сброс давления) свет"
+      ],
+      "external_id": {
+        "wb_module": "wb-mr6cu_54",
+        "modbus_addr": 54,
+        "channel": "K4"
+      },
+      "capabilities": [
+        "on_off"
+      ],
+      "managed": true,
+      "note": "насос увлажнителя, временно на этом канале"
+    },
+    {
+      "id": "curtain.0x0401",
+      "room": "Зал",
+      "kind": "curtain",
+      "aliases": [
+        "Зал, левая штора",
+        "штора Зал",
+        "Зал штора",
+        "шторы Зал"
+      ],
+      "external_id": {
+        "modbus_addr": "0x0401",
+        "cable": "16",
+        "panel_port": "P2-4"
+      },
+      "capabilities": [
+        "position",
+        "open",
+        "close",
+        "stop"
+      ],
+      "managed": true,
+      "note": "группа 4/1 = Dooya 0x0401 (мотор 01, группа 04); позиция 99%; работает"
+    },
+    {
+      "id": "curtain.0x0402",
+      "room": "Зал",
+      "kind": "curtain",
+      "aliases": [
+        "Зал, правая штора",
+        "штора Зал",
+        "Зал штора",
+        "шторы Зал"
+      ],
+      "external_id": {
+        "modbus_addr": "0x0402",
+        "cable": "18",
+        "panel_port": "P2-5"
+      },
+      "capabilities": [
+        "position",
+        "open",
+        "close",
+        "stop"
+      ],
+      "managed": true,
+      "note": "группа 4/2 = Dooya 0x0402 (мотор 02, группа 04); позиция 3% после проверки движения: Close — с 99% до 3% за ~12 с"
+    },
+    {
+      "id": "curtain.0x0101",
+      "room": "Спальня",
+      "kind": "curtain",
+      "aliases": [
+        "Спальня",
+        "штора Спальня",
+        "Спальня штора",
+        "шторы Спальня"
+      ],
+      "external_id": {
+        "modbus_addr": "0x0101",
+        "cable": "29",
+        "panel_port": "P2-6"
+      },
+      "capabilities": [
+        "position",
+        "open",
+        "close",
+        "stop"
+      ],
+      "managed": true,
+      "note": "группа 1/1 = Dooya 0x0101 (мотор 01, группа 01); позиция 98%; был обрыв цепи на P2-6, после ремонта линия работает"
+    },
+    {
+      "id": "curtain.0x0301",
+      "room": "Кабинет",
+      "kind": "curtain",
+      "aliases": [
+        "Кабинет",
+        "штора Кабинет",
+        "Кабинет штора",
+        "шторы Кабинет"
+      ],
+      "external_id": {
+        "modbus_addr": "0x0301",
+        "cable": "35",
+        "panel_port": "P2-7"
+      },
+      "capabilities": [
+        "position",
+        "open",
+        "close",
+        "stop"
+      ],
+      "managed": true,
+      "note": "группа 3/1 = Dooya 0x0301 (мотор 01, группа 03); позиция 81%; работает"
+    },
+    {
+      "id": "curtain.0x0201",
+      "room": "Детская",
+      "kind": "curtain",
+      "aliases": [
+        "Детская",
+        "штора Детская",
+        "Детская штора",
+        "шторы Детская"
+      ],
+      "external_id": {
+        "modbus_addr": "0x0201",
+        "cable": "41",
+        "panel_port": "P2-8"
+      },
+      "capabilities": [
+        "position",
+        "open",
+        "close",
+        "stop"
+      ],
+      "managed": true,
+      "note": "группа 2/1 = Dooya 0x0201 (мотор 01, группа 02); позиция 99%; работает"
+    },
+    {
+      "id": "sensor.12",
+      "room": "Тамбур",
+      "kind": "sensor",
+      "aliases": [
+        "Тамбур"
+      ],
+      "external_id": {
+        "cable": "12",
+        "panel_port": "P2-12",
+        "modbus_addr": null
+      },
+      "capabilities": [
+        "read_temperature"
+      ],
+      "managed": false,
+      "note": "адрес Modbus не указан; линия заведена в P2, порт рабочий"
+    },
+    {
+      "id": "sensor.19",
+      "room": "Гостиная, климат",
+      "kind": "sensor",
+      "aliases": [
+        "Гостиная, климат"
+      ],
+      "external_id": {
+        "cable": "19",
+        "panel_port": "P2-13",
+        "modbus_addr": null
+      },
+      "capabilities": [
+        "read_temperature",
+        "read_humidity"
+      ],
+      "managed": false,
+      "note": "отдельный кабель; устройства ещё нет, адрес не задан; линия заведена в P2, порт рабочий"
+    },
+    {
+      "id": "sensor.24",
+      "room": "Прихожая",
+      "kind": "sensor",
+      "aliases": [
+        "Прихожая"
+      ],
+      "external_id": {
+        "cable": "24",
+        "panel_port": "P2-14",
+        "modbus_addr": 206
+      },
+      "capabilities": [
+        "read_temperature"
+      ],
+      "managed": false,
+      "note": "линия заведена в P2, порт рабочий"
+    },
+    {
+      "id": "sensor.32",
+      "room": "Спальня, климат",
+      "kind": "sensor",
+      "aliases": [
+        "Спальня, климат"
+      ],
+      "external_id": {
+        "cable": "32",
+        "panel_port": "P2-15",
+        "modbus_addr": null
+      },
+      "capabilities": [
+        "read_temperature",
+        "read_humidity"
+      ],
+      "managed": false,
+      "note": "отдельный кабель; устройство/адрес уточнить; линия заведена в P2, порт рабочий"
+    },
+    {
+      "id": "sensor.33",
+      "room": "Зал",
+      "kind": "sensor",
+      "aliases": [
+        "Зал"
+      ],
+      "external_id": {
+        "cable": "33",
+        "panel_port": "P2-16",
+        "modbus_addr": 132
+      },
+      "capabilities": [
+        "read_temperature"
+      ],
+      "managed": false,
+      "note": "линия заведена в P2, порт рабочий"
+    },
+    {
+      "id": "sensor.34",
+      "room": "Туалет / душевая",
+      "kind": "sensor",
+      "aliases": [
+        "Туалет / душевая"
+      ],
+      "external_id": {
+        "cable": "34",
+        "panel_port": "P2-21",
+        "modbus_addr": 122
+      },
+      "capabilities": [
+        "read_temperature"
+      ],
+      "managed": false,
+      "note": "совмещённый: датчик тёплого пола и выключатель света (комбо); линия заведена в P2, порт рабочий"
+    },
+    {
+      "id": "sensor.38",
+      "room": "Туалет спальни, у раковины",
+      "kind": "sensor",
+      "aliases": [
+        "Туалет спальни, у раковины"
+      ],
+      "external_id": {
+        "cable": "38",
+        "panel_port": "P2-17",
+        "modbus_addr": 40
+      },
+      "capabilities": [
+        "read_temperature"
+      ],
+      "managed": false,
+      "note": "линия заведена в P2, порт рабочий"
+    },
+    {
+      "id": "sensor.44",
+      "room": "Детская",
+      "kind": "sensor",
+      "aliases": [
+        "Детская"
+      ],
+      "external_id": {
+        "cable": "44",
+        "panel_port": "P2-18",
+        "modbus_addr": 95
+      },
+      "capabilities": [
+        "read_temperature"
+      ],
+      "managed": false,
+      "note": "линия заведена в P2, порт рабочий"
+    },
+    {
+      "id": "sensor.46",
+      "room": "Спальня",
+      "kind": "sensor",
+      "aliases": [
+        "Спальня"
+      ],
+      "external_id": {
+        "cable": "46",
+        "panel_port": "P2-19",
+        "modbus_addr": 58
+      },
+      "capabilities": [
+        "read_temperature"
+      ],
+      "managed": false,
+      "note": "линия заведена в P2, порт рабочий"
+    },
+    {
+      "id": "sensor.53",
+      "room": "Кабинет",
+      "kind": "sensor",
+      "aliases": [
+        "Кабинет"
+      ],
+      "external_id": {
+        "cable": "53",
+        "panel_port": "P2-20",
+        "modbus_addr": 36
+      },
+      "capabilities": [
+        "read_temperature"
+      ],
+      "managed": false,
+      "note": "линия заведена в P2, порт рабочий"
+    },
+    {
+      "id": "media_player.27",
+      "room": "Гостиная, TCL TV",
+      "kind": "media_player",
+      "aliases": [
+        "Гостиная, TCL TV",
+        "Гостиная"
+      ],
+      "external_id": {
+        "cable": "27",
+        "ip": "192.168.250.109"
+      },
+      "capabilities": [
+        "on_off",
+        "volume",
+        "media"
+      ],
+      "managed": true,
+      "note": "SW gi11 up 100M"
+    },
+    {
+      "id": "media_player.39",
+      "room": "Спальня, ТВ",
+      "kind": "media_player",
+      "aliases": [
+        "Спальня, ТВ",
+        "Спальня"
+      ],
+      "external_id": {
+        "cable": "39",
+        "ip": null
+      },
+      "capabilities": [
+        "on_off",
+        "volume",
+        "media"
+      ],
+      "managed": true,
+      "note": "SW gi9 down; подключение ТВ — позже"
+    },
+    {
+      "id": "media_player.45",
+      "room": "Детская, Sber TV",
+      "kind": "media_player",
+      "aliases": [
+        "Детская, Sber TV",
+        "Детская"
+      ],
+      "external_id": {
+        "cable": "45",
+        "ip": "192.168.250.111"
+      },
+      "capabilities": [
+        "on_off",
+        "volume",
+        "media"
+      ],
+      "managed": true,
+      "note": "SW gi15 up 100M"
+    },
+    {
+      "id": "fan.48",
+      "room": "Вентиляторы",
+      "kind": "fan",
+      "aliases": [
+        "вентиляция",
+        "вентиляторы",
+        "вытяжка"
+      ],
+      "external_id": {
+        "cable": "48"
+      },
+      "capabilities": [
+        "on_off",
+        "fan_mode"
+      ],
+      "managed": false,
+      "note": "ШИМ-управление, схема в щите неизвестна"
+    },
+    {
+      "id": "gate.66",
+      "room": "Ворота",
+      "kind": "gate",
+      "aliases": [
+        "ворота",
+        "привод ворот"
+      ],
+      "external_id": {
+        "cable": "66",
+        "bus": "RS-485"
+      },
+      "capabilities": [
+        "open",
+        "close"
+      ],
+      "managed": false,
+      "note": "привод по Modbus, физически не подключён"
+    },
+    {
+      "id": "lock.kalitka",
+      "room": "Калитка",
+      "kind": "lock",
+      "aliases": [
+        "калитка",
+        "замок калитки"
+      ],
+      "external_id": {
+        "cable": "67",
+        "panel": "TANTOS iLexa HD"
+      },
+      "capabilities": [
+        "open"
+      ],
+      "managed": false,
+      "note": "домофонная панель, в систему пока не заведена"
+    },
+    {
+      "id": "boiler.kotel",
+      "room": "Котельная, котёл",
+      "kind": "boiler",
+      "aliases": [
+        "котёл",
+        "котельная"
+      ],
+      "external_id": {
+        "cable": "8",
+        "bus": "RS-485"
+      },
+      "capabilities": [
+        "on_off",
+        "temperature"
+      ],
+      "managed": false,
+      "note": "RS-485, физически не распаян"
+    }
+  ]
+}

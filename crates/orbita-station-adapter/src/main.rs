@@ -27,10 +27,11 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
+use orbita_intent_model::IntentModel;
 use orbita_station_adapter::{
-    AppState, Core, CurtainFastPath, HermesConfig, HermesCore, HomeFastPath, Identity, McpHome,
-    McpSearch, McpTv, NasConfig, NasConfirmations, NasController, OpenClawConfig, OpenClawCore,
-    SearchFastPath, TvFastPath, build_router,
+    AppState, Core, CurtainFastPath, HermesConfig, HermesCore, HomeFastPath, Identity,
+    IntentJournal, McpHome, McpSearch, McpTv, NasConfig, NasConfirmations, NasController,
+    OpenClawConfig, OpenClawCore, SearchFastPath, TvFastPath, build_router,
     schedule::{OpenClawCliScheduler, QuasarNotifier, Scheduler},
 };
 
@@ -131,6 +132,19 @@ async fn main() -> Result<()> {
             non_empty("SEARCH_MCP_TOKEN"),
         )))));
     }
+    state.intent_threshold =
+        orbita_core::env_parse("INTENT_MODEL_THRESHOLD", 0.50f32).map_err(anyhow::Error::msg)?;
+    if let Some(dir) = non_empty("INTENT_MODEL_DIR") {
+        match IntentModel::load(&dir) {
+            Ok(model) => state.intent_model = Some(Arc::new(model)),
+            Err(error) => {
+                tracing::warn!(error = format!("{error:#}"), %dir, "intent model not loaded")
+            }
+        }
+    }
+    let journal_path = non_empty("INTENT_JOURNAL_PATH")
+        .unwrap_or_else(|| "/var/lib/orbita/intent-misses.jsonl".to_owned());
+    state.journal = Some(Arc::new(IntentJournal::new(journal_path)));
     if orbita_core::env_bool("NAS_ENABLED", true).map_err(anyhow::Error::msg)? {
         let config = NasConfig::from_env()?;
         state.nas_confirm = NasConfirmations::new(config.confirm_ttl);
@@ -140,6 +154,8 @@ async fn main() -> Result<()> {
         scheduling = state.scheduler.is_some(),
         home = state.home.is_some(),
         curtains = state.curtains.is_some(),
+        intent_model = state.intent_model.is_some(),
+        intent_journal = state.journal.is_some(),
         tv = state.tv.is_some(),
         search = state.search.is_some(),
         nas = state.nas.is_some(),

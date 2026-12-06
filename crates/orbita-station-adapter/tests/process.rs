@@ -14,8 +14,9 @@ use axum::{Json, Router, http::HeaderMap, routing::post};
 use futures_util::{SinkExt, StreamExt};
 use orbita_contracts::{DeviceAction, InboundEvent};
 use orbita_station_adapter::{
-    AppState, Core, CoreTurn, CurtainFastPath, HomeFastPath, Identity, McpHome, NasBackend,
-    NasConfig, NasConfirmations, NasController, OpenClawConfig, OpenClawCore, build_router,
+    AppState, Core, CoreTurn, CurtainFastPath, HomeFastPath, Identity, IntentClassifier, McpHome,
+    NasBackend, NasConfig, NasConfirmations, NasController, OpenClawConfig, OpenClawCore,
+    Prediction, Slot, build_router,
     home::{HomeCommandResult, HomeCommands, HomeDevice},
     schedule::{Commitment, Delivery, Notifier, Scheduler},
     server::{EMPTY_REPLY, FALLBACK_REPLY},
@@ -38,6 +39,94 @@ impl Core for FakeCore {
             None => bail!("core is down"),
         }
     }
+}
+
+/// Stand-in for the offline model in end-to-end tests: a handful of phrases
+/// with the same labels the real model emits. The model artifact is 28 MB and
+/// lives outside git, so the executor contract is tested with this stub; the
+/// model itself is validated by live evaluation.
+struct TestModel;
+
+impl IntentClassifier for TestModel {
+    fn classify(&self, text: &str) -> Result<Prediction> {
+        Ok(rule_prediction(text))
+    }
+}
+
+fn slot(label: &str, text: &str) -> Slot {
+    Slot {
+        label: label.into(),
+        text: text.into(),
+    }
+}
+
+fn area_after(text: &str) -> Option<Slot> {
+    text.rsplit_once(" в ")
+        .map(|(_, area)| slot("AREA", area.trim()))
+}
+
+fn rule_prediction(text: &str) -> Prediction {
+    let lower = text.to_lowercase().replace('ё', "е");
+    let prediction = |intent: &str, domain: &str, slots: Vec<Slot>| Prediction {
+        intent: intent.into(),
+        domain: domain.into(),
+        confidence: 0.99,
+        slots,
+    };
+    if let Some((_, duration)) = lower.rsplit_once(" на ")
+        && lower.contains("таймер")
+    {
+        return prediction(
+            "timer_start",
+            "timer",
+            vec![slot("DURATION", duration.trim())],
+        );
+    }
+    if lower.contains("напомни") {
+        return prediction("reminder", "reminder", Vec::new());
+    }
+    if lower.contains("громче") || lower.contains("громкость") || lower.contains("громко")
+    {
+        return prediction("station_volume", "station", Vec::new());
+    }
+    if lower.contains("свет") {
+        let intent = if lower.contains("выключ") || lower.contains("погас") {
+            "light_off"
+        } else {
+            "light_on"
+        };
+        let slots = area_after(&lower).into_iter().collect();
+        return prediction(intent, "light", slots);
+    }
+    if lower.contains("штор") {
+        let intent = if lower.contains("закрой") {
+            "cover_close"
+        } else if lower.contains("останов") {
+            "cover_stop"
+        } else {
+            "cover_open"
+        };
+        let slots = area_after(&lower).into_iter().collect();
+        return prediction(intent, "cover", slots);
+    }
+    if lower.contains("nas") {
+        let intent = if lower.contains("включи") {
+            "nas_on"
+        } else if lower.contains("выключи") {
+            "nas_off"
+        } else {
+            "nas_status"
+        };
+        return prediction(intent, "nas", Vec::new());
+    }
+    prediction("none", "none", Vec::new())
+}
+
+/// `AppState` with the stub classifier and no journal side effects.
+fn test_state(core: Arc<dyn Core>, identity: Identity, core_name: &str) -> AppState {
+    let mut state = AppState::new(core, identity, core_name);
+    state.intent_model = Some(Arc::new(TestModel));
+    state
 }
 
 fn prepare() -> Value {
@@ -147,7 +236,7 @@ async fn serve_state(state: AppState) -> String {
 }
 
 async fn serve(core: Arc<FakeCore>) -> String {
-    let addr = serve_state(AppState::new(core, identity(), "fake")).await;
+    let addr = serve_state(test_state(core, identity(), "fake")).await;
     format!("ws://{addr}/process")
 }
 
@@ -226,7 +315,7 @@ async fn intents_run_locally_without_the_core() {
 }
 
 async fn serve_home(core: Arc<FakeCore>, home: Arc<FakeHome>) -> String {
-    let mut state = AppState::new(core, identity(), "fake");
+    let mut state = test_state(core, identity(), "fake");
     state.home = Some(Arc::new(HomeFastPath::new(
         home.clone(),
         Duration::from_secs(60),
@@ -305,7 +394,7 @@ async fn home_intent_works_against_the_real_home_mcp() {
     });
 
     let core = Arc::new(FakeCore::default());
-    let mut state = AppState::new(core.clone(), identity(), "fake");
+    let mut state = test_state(core.clone(), identity(), "fake");
     state.home = Some(Arc::new(HomeFastPath::new(
         Arc::new(McpHome::new(format!("http://{addr}/mcp"), None)),
         Duration::from_secs(60),
@@ -479,7 +568,7 @@ async fn without_prepare_intents_fall_through_and_errors_degrade() {
 async fn reminders_and_timers_go_to_the_core_scheduler() {
     let core = Arc::new(FakeCore::default());
     let scheduler = Arc::new(FakeScheduler::default());
-    let mut state = AppState::new(core.clone(), identity(), "fake");
+    let mut state = test_state(core.clone(), identity(), "fake");
     state.scheduler = Some(scheduler.clone());
     let url = format!("ws://{}/process", serve_state(state).await);
 
@@ -537,7 +626,7 @@ async fn reminders_and_timers_go_to_the_core_scheduler() {
 #[tokio::test]
 async fn telegram_reminders_are_announced_when_connected() {
     let scheduler = Arc::new(FakeScheduler::default());
-    let mut state = AppState::new(Arc::new(FakeCore::default()), identity(), "fake");
+    let mut state = test_state(Arc::new(FakeCore::default()), identity(), "fake");
     state.scheduler = Some(scheduler.clone());
     state.telegram_chat = Some("42".into());
     let url = format!("ws://{}/process", serve_state(state).await);
@@ -561,7 +650,7 @@ async fn telegram_reminders_are_announced_when_connected() {
 #[tokio::test]
 async fn outbound_requires_the_key_and_pushes_the_summary() {
     let notifier = Arc::new(FakeNotifier::default());
-    let mut state = AppState::new(Arc::new(FakeCore::default()), identity(), "fake");
+    let mut state = test_state(Arc::new(FakeCore::default()), identity(), "fake");
     state.notifier = Some(notifier.clone());
     state.outbound_key = Some("secret".into());
     let base = format!("http://{}", serve_state(state).await);
@@ -772,7 +861,7 @@ async fn streamed_core_reply_sends_the_first_sentence_early() {
         first: "Я голосовой ассистент на колонке.",
         full: "Я голосовой ассистент на колонке. Умею **искать** и включать мультики.",
     });
-    let mut state = AppState::new(core, identity(), "fake");
+    let mut state = test_state(core, identity(), "fake");
     state.stream_replies = true;
     let url = format!("ws://{}/process", serve_state(state).await);
     let parts = process_all(&url, "Алиса, ты кто?").await;
@@ -796,7 +885,7 @@ async fn without_streaming_the_reply_is_one_message() {
     });
     let url = format!(
         "ws://{}/process",
-        serve_state(AppState::new(core, identity(), "fake")).await
+        serve_state(test_state(core, identity(), "fake")).await
     );
     let parts = process_all(&url, "ты кто?").await;
     assert_eq!(parts.len(), 1);
@@ -812,7 +901,7 @@ async fn intents_are_never_streamed() {
         first: "не должно прозвучать",
         full: "не должно прозвучать",
     });
-    let mut state = AppState::new(core, identity(), "fake");
+    let mut state = test_state(core, identity(), "fake");
     state.stream_replies = true;
     let url = format!("ws://{}/process", serve_state(state).await);
     let (mut socket, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
@@ -1013,7 +1102,7 @@ impl NasBackend for FakeNas {
 
 async fn serve_nas(core: Arc<FakeCore>, nas: Arc<FakeNas>) -> String {
     let config = NasConfig::default();
-    let mut state = AppState::new(core, identity(), "fake");
+    let mut state = test_state(core, identity(), "fake");
     state.nas_confirm = NasConfirmations::new(config.confirm_ttl);
     state.nas = Some(Arc::new(NasController::new(config, nas)));
     format!("ws://{}/process", serve_state(state).await)

@@ -112,6 +112,35 @@ Sber — `.111`. CT112 `orbita-strata` удалён; Strata/Qwen4/Inkling на P
   `NAS_ENABLED`, ключ `/root/.ssh/nas_ed25519`; адаптер на CT111 работает
   root. Подтверждение ограничено `session_key` и TTL 30 с.
 
+## 4a. Intent-модель (model-only, задеплоено)
+
+- Крейт `orbita-intent-model`: rubert-tiny2, три головы (intent/domain/BIO slots),
+  ONNX int8 28 МБ; inference в Rust через `ort` + `tokenizers`.
+- Данные: OHF-Voice/intents `sentences/ru` (CC BY 4.0), `home.json`,
+  `tv.json`, `devices.generated.json`, синтетика и негативы; ~24,8k train.
+- Обучение — offline Python на CT201 `orbita-intent-train` (pve3 `.60`,
+  RTX 5060, torch 2.11+cu128, sm_120). Артефакты и SHA256 — в
+  `deploy/intents/README.md`; сами веса в git не лежат.
+- Метрики: test intent 99,81%, slots 99,81%, domain 99,72%; validation
+  99,59/99,78/99,84. Включён confidence threshold
+  `INTENT_MODEL_THRESHOLD=0.50` и regex-fallback.
+- **Задеплоено 06.12.2026 (L3):** adapter model-only — regex-маршруты в
+  `turn_in_session` удалены; модель → deterministic executor, иначе Hermes.
+  Модель `/opt/orbita/models/intent-v1` (ONNX SHA256 `8fd85486…435144a`),
+  drop-in `50-intent-model.conf`, `INTENT_MODEL_THRESHOLD=0.50`.
+- Журнал промахов `/var/lib/orbita/intent-misses.jsonl` (`INTENT_JOURNAL_PATH`):
+  `model_none`, `low_confidence`, `no_canonical`, `no_executor`,
+  `core_fallback`; `ReadWritePaths=/var/lib/orbita`. Проверено на
+  `статус nas` → `nas_status` и `закрой ворота` → `none` + `core_fallback`.
+- Адаптер держит `Arc<dyn IntentClassifier>`: прод — `IntentModel`, e2e-тесты
+  — табличный stub с теми же метками; артефакт модели в git не входит.
+- Контекстный гейт: если для сессии взведено подтверждение выключения NAS,
+  «да/нет» разбирает `nas_turn` до модели — это состояние диалога, не парсинг
+  фразы.
+- Regex-код остаётся только внутри deterministic executors (они получают
+  каноническую фразу от модели); routing и `dry_run` больше его не вызывают —
+  dry run идёт тем же маршрутом модели и показывает план без побочных эффектов.
+
 ## 5. Поиск
 
 - `orbita-ddg-search` — DuckDuckGo HTML upstream, SearXNG-совместимый JSON

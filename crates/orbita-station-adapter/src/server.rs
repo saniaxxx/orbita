@@ -32,8 +32,11 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use crate::core::Core;
+use orbita_intent_model::{IntentClassifier, Prediction};
+
 use crate::curtain::{CurtainFastPath, CurtainOutcome};
 use crate::home::{HomeFastPath, HomeOutcome};
+use crate::journal::{self, IntentJournal};
 use crate::nas::{self, Confirmation, NasConfirmations, NasController, NasIntent};
 use crate::schedule::{Commitment, Notifier, Scheduler, choose_delivery, split_channel};
 use crate::search::SearchFastPath;
@@ -96,6 +99,12 @@ pub struct AppState {
     pub nas: Option<Arc<NasController>>,
     /// Armed «выключи NAS» confirmations by conversation (`session_key`).
     pub nas_confirm: NasConfirmations,
+    /// Multi-head intent model; `None` sends every non-wake turn to the core.
+    pub intent_model: Option<Arc<dyn IntentClassifier>>,
+    /// Minimum softmax confidence before the model decides a turn.
+    pub intent_threshold: f32,
+    /// Append-only log of model misses and core fallbacks.
+    pub journal: Option<Arc<IntentJournal>>,
 }
 
 impl AppState {
@@ -116,6 +125,9 @@ impl AppState {
             search: None,
             nas: None,
             nas_confirm: NasConfirmations::default(),
+            intent_model: None,
+            intent_threshold: 0.50,
+            journal: None,
         }
     }
 }
@@ -403,69 +415,48 @@ async fn turn_in_session(
 
     // D-29: a dry run never reaches the core, the scheduler or a device.
     if event.dry_run {
-        let result = dry_run_turn(state, &event).await;
+        let result = dry_run_turn(state, functions, &event).await;
         log_turn(&event, &result, started);
         return result;
     }
 
-    // Device settings (D-26): volume is the station's own business.
-    if let Some(change) = orbita_intents::volume(&event.text) {
-        let intent = orbita_intents::Intent::Volume(change);
-        if functions.supports_intent(&intent) {
-            let result = TurnResult {
-                text: intent.reply(),
-                directives: render(functions, &[intent_action(&intent)]),
-                route: "intent",
-                first_part_ms: None,
-                should_listen: false,
-            };
-            log_turn(&event, &result, started);
-            return result;
-        }
-    }
-
-    // Time commitments (D-26): the core scheduler owns them.
-    if let Some(result) = commitment_turn(state, functions, &event).await {
+    // An armed NAS poweroff owns the next yes/no before the model: «да» and
+    // «нет, не надо» carry no intent the classifier could learn from.
+    if state
+        .nas_confirm
+        .is_pending(&event.session_key, Instant::now())
+        && let Some(result) = nas_turn(state, &event, false).await
+    {
         log_turn(&event, &result, started);
         return result;
     }
 
-    // Common home commands (D-27): resolve and execute without the model.
-    if let Some(result) = home_turn(state, &event, false).await {
-        log_turn(&event, &result, started);
-        return result;
-    }
-
-    // Curtains are slow actuators; they share the home-MCP catalogue.
-    if let Some(result) = curtain_turn(state, &event, false).await {
-        log_turn(&event, &result, started);
-        return result;
-    }
-
-    // TV power/volume before the NAS confirmation branch: «выключи телевизор»
-    // must never confirm a pending NAS poweroff.
-    if let Some(result) = tv_turn(state, &event, false).await {
-        log_turn(&event, &result, started);
-        return result;
-    }
-
-    // Current information (weather, rates, news): direct search MCP, no LLM.
-    if let Some(result) = search_turn(state, &event, false).await {
-        log_turn(&event, &result, started);
-        return result;
-    }
-
-    // NAS power and status (D-25): WoL, TCP probe and SSH poweroff.
-    if let Some(result) = nas_turn(state, &event, false).await {
-        log_turn(&event, &result, started);
-        return result;
-    }
-
-    let (outcome, first) = match early {
-        Some(early) => core_streaming(state, &event, &early, started).await,
-        None => (state.core.turn(&event).await, None),
+    // Model-only routing: the multi-head model is the parser. A confident
+    // prediction runs through the deterministic executor; everything else is
+    // the core's job and is recorded in the miss journal. The regex fast
+    // paths are not called here anymore.
+    let result = match model_turn(state, functions, &event, false).await {
+        Some(result) => result,
+        None => core_turn(state, functions, &event, early, started).await,
     };
-    let result = match outcome {
+    log_turn(&event, &result, started);
+    result
+}
+
+/// A core turn (Hermes/OpenClaw), including the streamed first sentence.
+async fn core_turn(
+    state: &AppState,
+    functions: &StationFunctions,
+    event: &InboundEvent,
+    early: Option<mpsc::UnboundedSender<String>>,
+    started: Instant,
+) -> TurnResult {
+    log_journal(state, event, "core_fallback", None, Some("core"));
+    let (outcome, first) = match early {
+        Some(early) => core_streaming(state, event, &early, started).await,
+        None => (state.core.turn(event).await, None),
+    };
+    match outcome {
         Ok(turn) => {
             let directives = render(functions, &turn.actions);
             match &first {
@@ -515,38 +506,76 @@ async fn turn_in_session(
                 should_listen: false,
             }
         }
+    }
+}
+
+/// Model-only turn. The model picks the family/slots; execution still goes
+/// through the deterministic executors. Low confidence/no executor returns
+/// `None` and the caller sends the original text to the core.
+///
+/// `dry_run` follows the same route but every executor only plans; journal
+/// entries are skipped because a dry run is not a miss.
+async fn model_turn(
+    state: &AppState,
+    functions: &StationFunctions,
+    event: &InboundEvent,
+    dry_run: bool,
+) -> Option<TurnResult> {
+    let model = state.intent_model.as_ref()?;
+    let prediction = match model.classify(&event.text) {
+        Ok(prediction) => prediction,
+        Err(error) => {
+            warn!(error = format!("{error:#}"), "intent model failed");
+            return None;
+        }
     };
-    log_turn(&event, &result, started);
+    info!(
+        intent = %prediction.intent,
+        domain = %prediction.domain,
+        confidence = prediction.confidence,
+        slots = ?prediction.slots,
+        dry_run,
+        "intent model"
+    );
+    if prediction.intent == "none" {
+        if !dry_run {
+            log_journal(state, event, "model_none", Some(&prediction), None);
+        }
+        return None;
+    }
+    if prediction.confidence < state.intent_threshold {
+        if !dry_run {
+            log_journal(state, event, "low_confidence", Some(&prediction), None);
+        }
+        return None;
+    }
+    let Some(canonical) = canonical_text(&prediction, &event.text) else {
+        if !dry_run {
+            log_journal(state, event, "no_canonical", Some(&prediction), None);
+        }
+        return None;
+    };
+    let mut local = event.clone();
+    local.text = canonical;
+    let result = match prediction.domain.as_str() {
+        "light" => home_turn(state, &local, dry_run).await,
+        "cover" => curtain_turn(state, &local, dry_run).await,
+        "tv" => tv_turn(state, &local, dry_run).await,
+        "timer" | "reminder" if dry_run => Some(planned("Проверка: поставила бы напоминание.")),
+        "timer" | "reminder" => commitment_turn(state, functions, &local).await,
+        "nas" => nas_turn(state, &local, dry_run).await,
+        "search" => search_turn(state, &local, dry_run).await,
+        "station" if dry_run => Some(planned("Проверка: изменила бы громкость.")),
+        "station" => station_volume_turn(state, functions, &local),
+        _ => None,
+    };
+    if result.is_none() && !dry_run {
+        log_journal(state, event, "no_executor", Some(&prediction), None);
+    }
     result
 }
 
-/// D-29: what would happen, with no side effects — no directives, no
-/// scheduler job, no MQTT command and no core call.
-async fn dry_run_turn(state: &AppState, event: &InboundEvent) -> TurnResult {
-    if let Some(result) = home_turn(state, event, true).await {
-        return result;
-    }
-    if let Some(result) = curtain_turn(state, event, true).await {
-        return result;
-    }
-    if let Some(result) = tv_turn(state, event, true).await {
-        return result;
-    }
-    if let Some(result) = search_turn(state, event, true).await {
-        return result;
-    }
-    if let Some(result) = nas_turn(state, event, true).await {
-        return result;
-    }
-    let text = if orbita_intents::volume(&event.text).is_some() {
-        "Проверка: изменила бы громкость."
-    } else if orbita_intents::reminder::parse(&event.text, chrono::Utc::now()).is_some()
-        || orbita_intents::timer(&event.text).is_some()
-    {
-        "Проверка: поставила бы напоминание."
-    } else {
-        "Проверка: фраза ушла бы в ядро."
-    };
+fn planned(text: &str) -> TurnResult {
     TurnResult {
         text: text.into(),
         directives: Vec::new(),
@@ -554,6 +583,142 @@ async fn dry_run_turn(state: &AppState, event: &InboundEvent) -> TurnResult {
         first_part_ms: None,
         should_listen: false,
     }
+}
+
+fn log_journal(
+    state: &AppState,
+    event: &InboundEvent,
+    reason: &str,
+    prediction: Option<&Prediction>,
+    route: Option<&str>,
+) {
+    let Some(journal) = state.journal.as_ref() else {
+        return;
+    };
+    let slots = prediction.map(|prediction| {
+        json!(
+            prediction
+                .slots
+                .iter()
+                .map(|slot| json!({"label": slot.label, "text": slot.text}))
+                .collect::<Vec<_>>()
+        )
+    });
+    let entry = journal::Record {
+        device_id: &event.device_id,
+        turn_id: &event.turn_id,
+        text: &event.text,
+        reason,
+        intent: prediction.map(|prediction| prediction.intent.as_str()),
+        domain: prediction.map(|prediction| prediction.domain.as_str()),
+        confidence: prediction.map(|prediction| prediction.confidence),
+        slots,
+        route,
+    }
+    .to_json();
+    let journal = Arc::clone(journal);
+    tokio::spawn(async move {
+        journal.append(entry).await;
+    });
+}
+
+fn station_volume_turn(
+    _state: &AppState,
+    functions: &StationFunctions,
+    event: &InboundEvent,
+) -> Option<TurnResult> {
+    let change = orbita_intents::volume(&event.text)?;
+    let intent = orbita_intents::Intent::Volume(change);
+    functions.supports_intent(&intent).then(|| TurnResult {
+        text: intent.reply(),
+        directives: render(functions, &[intent_action(&intent)]),
+        route: "intent",
+        first_part_ms: None,
+        should_listen: false,
+    })
+}
+
+/// A canonical phrase the existing parsers already understand.
+fn canonical_text(prediction: &Prediction, original: &str) -> Option<String> {
+    let slot = |name: &str| {
+        prediction
+            .slots
+            .iter()
+            .find(|slot| slot.label == name)
+            .map(|slot| slot.text.trim())
+            .filter(|text| !text.is_empty())
+    };
+    let area = slot("AREA")
+        .map(|area| format!(" в {area}"))
+        .unwrap_or_default();
+    let value = slot("VALUE").and_then(parse_number);
+    let side = slot("SIDE");
+    let duration = slot("DURATION").map(|duration| {
+        if duration.chars().any(|character| character.is_ascii_digit()) {
+            duration.to_owned()
+        } else if let Some(value) = value {
+            format!("{value} {duration}")
+        } else {
+            duration.to_owned()
+        }
+    });
+    let device = slot("DEVICE").unwrap_or("телевизор");
+    Some(match prediction.intent.as_str() {
+        "light_on" => format!("включи свет{area}"),
+        "light_off" => format!("выключи свет{area}"),
+        "light_set" => format!("яркость {}{area}", value?),
+        "light_brighter" => format!("сделай свет{area} ярче"),
+        "light_dimmer" => format!("сделай свет{area} темнее"),
+        "cover_open" => match side {
+            Some(side) => format!("открой {side} штору{area}"),
+            None => format!("открой шторы{area}"),
+        },
+        "cover_close" => match side {
+            Some(side) => format!("закрой {side} штору{area}"),
+            None => format!("закрой шторы{area}"),
+        },
+        "cover_position" => match side {
+            Some(side) => format!("установи {side} штору{area} на {} процентов", value?),
+            None => format!("установи шторы{area} на {} процентов", value?),
+        },
+        "cover_stop" => match side {
+            Some(side) => format!("останови {side} штору{area}"),
+            None => format!("останови шторы{area}"),
+        },
+        "tv_on" => format!("включи {device}{area}"),
+        "tv_off" => format!("выключи {device}{area}"),
+        "timer_start" => format!("таймер на {}", duration?),
+        "timer_cancel" => "отмени таймер".to_owned(),
+        "timer_status" => "статус таймера".to_owned(),
+        "nas_on" => "включи nas".to_owned(),
+        "nas_off" => "выключи nas".to_owned(),
+        "nas_status" => "статус nas".to_owned(),
+        // The remaining families either have no deterministic executor yet or
+        // need the original wording; their executor or the core reads it.
+        "tv_volume" | "tv_state" | "station_volume" | "search" | "reminder" => original.to_owned(),
+        _ => return None,
+    })
+}
+
+fn parse_number(text: &str) -> Option<u32> {
+    if let Ok(value) = text.trim().parse::<u32>() {
+        return Some(value);
+    }
+    orbita_intents::number_value(&text.trim().to_lowercase().replace('ё', "е"))
+        .map(|value| value as u32)
+}
+
+/// D-29: what would happen, with no side effects — no directives, no
+/// scheduler job, no MQTT command and no core call. The dry run takes the
+/// same model route as a real turn, so it predicts what would actually run.
+async fn dry_run_turn(
+    state: &AppState,
+    functions: &StationFunctions,
+    event: &InboundEvent,
+) -> TurnResult {
+    model_turn(state, functions, event, true)
+        .await
+        .unwrap_or_else(|| planned("Проверка: фраза ушла бы в ядро."))
 }
 
 /// Light commands through home-MCP (D-27, D-28). `None` means the phrase is
@@ -1190,6 +1355,62 @@ mod tests {
         assert_eq!(station_session_key("d", late), "station:d:2026-11-09");
         let json = serde_json::to_string(&event).unwrap();
         assert!(!json.contains("smart_speaker"));
+    }
+
+    #[test]
+    fn canonical_phrases_cover_the_supported_families() {
+        let prediction = |intent: &str, slots: &[(&str, &str)]| Prediction {
+            intent: intent.to_owned(),
+            domain: "cover".to_owned(),
+            confidence: 0.9,
+            slots: slots
+                .iter()
+                .map(|(label, text)| orbita_intent_model::Slot {
+                    label: (*label).to_owned(),
+                    text: (*text).to_owned(),
+                })
+                .collect(),
+        };
+        assert_eq!(
+            canonical_text(&prediction("cover_open", &[("AREA", "зале")]), "x").as_deref(),
+            Some("открой шторы в зале")
+        );
+        assert_eq!(
+            canonical_text(
+                &prediction(
+                    "cover_position",
+                    &[("AREA", "зале"), ("VALUE", "пятьдесят")]
+                ),
+                "x"
+            )
+            .as_deref(),
+            Some("установи шторы в зале на 50 процентов")
+        );
+        assert_eq!(
+            canonical_text(&prediction("light_set", &[("AREA", "кухне")]), "x"),
+            None
+        );
+        assert_eq!(
+            canonical_text(
+                &prediction("tv_off", &[("DEVICE", "сбер"), ("AREA", "детской")]),
+                "x"
+            )
+            .as_deref(),
+            Some("выключи сбер в детской")
+        );
+        assert_eq!(
+            canonical_text(&prediction("timer_start", &[("DURATION", "5 минут")]), "x").as_deref(),
+            Some("таймер на 5 минут")
+        );
+        assert_eq!(
+            canonical_text(
+                &prediction("timer_start", &[("VALUE", "10"), ("DURATION", "минут")]),
+                "x"
+            )
+            .as_deref(),
+            Some("таймер на 10 минут")
+        );
+        assert_eq!(canonical_text(&prediction("media_pause", &[]), "x"), None);
     }
 
     #[test]

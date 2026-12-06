@@ -13,6 +13,7 @@ axum.workspace = true
 chrono.workspace = true
 orbita-contracts = { path = "../orbita-contracts" }
 orbita-core = { path = "../orbita-core" }
+orbita-intent-model = { path = "../orbita-intent-model" }
 orbita-intents = { path = "../orbita-intents" }
 orbita-mcp-client = { path = "../orbita-mcp-client" }
 reqwest.workspace = true
