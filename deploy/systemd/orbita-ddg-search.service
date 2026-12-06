@@ -1,0 +1,28 @@
+[Unit]
+Description=orbita-ddg-search: DuckDuckGo HTML JSON search API (SearXNG drop-in)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/orbita
+Environment=HOST=0.0.0.0
+Environment=PORT=8888
+Environment=SEARCH_TIMEOUT=8
+Environment=MAX_RESULTS=10
+Environment=CACHE_TTL_SECS=300
+Environment=CACHE_MAX_ENTRIES=256
+Environment=RATE_LIMIT_PER_MIN=20
+# DuckDuckGo region: wt-wt = all regions, ru-ru = Russia, us-en = US English.
+Environment=DDG_KL=wt-wt
+ExecStart=/opt/orbita/target/release/orbita-ddg-search
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

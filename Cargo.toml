@@ -21,6 +21,7 @@ members = [
     "crates/orbita-station-adapter",
     "crates/orbita-agent",
     "crates/orbita-tv",
+    "crates/orbita-ddg-search",
 ]
 resolver = "3"
 
