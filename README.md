@@ -1,85 +1,85 @@
 # orbita
 
-Домашний стек для Яндекс Станции: эмуляция облака Яндекса, потоковое
-распознавание, синтез, локальная LLM, веб-панель и ядро домашнего агента.
-Без докера, через systemd в LXC на Proxmox.
+Домашний агент на Proxmox: Яндекс Станция, Hermes, локальная LLM, Wiren Board,
+телевизоры и веб-панель. Всё своё — Rust; внешние — llama.cpp, Hermes, NPM и
+ffmpeg.
 
-## Что строим
+## Что уже работает
 
-Конечная цель — не голосовой помощник, а **автономный домашний агент**,
-аналог Джарвиса: он ведёт задачи и расписание, помнит предпочтения, следит за
-домом и управляет им. Алиса и станция — только один из интерфейсов общения,
-наравне с Telegram, вебом, CLI и внешними MCP-клиентами. Голосовой стек
-(quasar, ASR, TTS, processor) — канал, а не центр системы.
+- **Станция** → Rust-quasar (`:31120`) → `orbita-station-adapter` (`:8081`) →
+  Rust `orbita-hermes-bridge` (`:8082`) → Hermes gateway → локальная llama.cpp
+  Qwen3.5-9B (64k, P4).
+- **ASR** — Rust `orbita-asr`, GigaAM-v4 e2e int8 + TEN VAD, CPU/ORT, `:8006`.
+- **TTS** — Rust `alisa-rs-cpu`, Piper/ONNX CPU, Ogg Opus 48 кГц, `:9172`.
+- **Дом** — Wiren Board через MQTT и `orbita-home-mcp` (`:8897`); быстрые
+  команды света не идут через LLM.
+- **ТВ** — `orbita-tv` (`:8898`): TCL по Remote v2 (спарен), Sber по ADB.
+  Включение/выключение и громкость — детерминированный fast path.
+- **Поиск** — `orbita-ddg-search` (`127.0.0.1:8888`) + `orbita-mcp-search`
+  (`:8899`); погода/курс/новости идут в MCP напрямую, без Hermes.
+- **NAS** — статус, Wake-on-LAN и подтверждаемое выключение голосом.
 
-Ядро — `orbita-agent`: планировщик, задачи, память, профили, политики, аудит и
-MCP-инструменты. Дом подключается через Wiren Board по MQTT: свет, розетки,
-климат, увлажнители, котёл, датчики и сценарии; отдельными интеграциями —
-камеры, домофон и электрозамки. Опасные действия (замки, котёл, охрана)
-требуют подтверждения, имеют fail-safe и аудит; голос не является
-аутентификацией.
+## Стенд
 
-Код — **один Rust workspace** в этом репозитории, без сабмодулей и сторонних
-исходников. Всё, что нужно для сборки (protobuf-схемы, шаблоны промптов, конфиг
-прокси), лежит в `deploy/` и `crates/`. Внешними остаются только исполняемые
-сервисы: llama.cpp, nginx, SearXNG и ffmpeg.
+PVE `192.168.250.10`, Tesla P4 8 ГБ.
+
+| CT | Имя | IP | Роль |
+|---|---|---|---|
+| 106 | `orbita-llm` | `.102` | llama.cpp, `llama-hermes.service` (64k) |
+| 111 | `orbita-rust` | `.105` | ASR, TTS, adapter, quasar, home-MCP, TV, search, dashboard |
+| 103 | `nginxproxymanager` | `.149` | TLS/SNI и reverse proxy для доменов станции |
+| 110 | `orbita-hermes` | `.106` | Hermes gateway + Rust voice bridge |
+
+Станция — `192.168.250.112`; Wiren Board — `.110`; TCL — `.109`;
+Sber — `.111`.
+
+## Принципы
+
+- Сначала детерминированные команды, потом LLM: свет, ТВ, поиск, NAS и
+  громкость разбираются в адаптере за миллисекунды.
+- Ядро (Hermes) получает только свободную речь, сложные вопросы и
+  многошаговые сценарии.
+- Опасные действия (NAS, замки, котёл) требуют подтверждения; голос не
+  является аутентификацией.
+- Весь прикладной код — Rust. Python/TypeScript/JavaScript в репозиторий не
+  добавляем; shell — только deploy/install-обвязка.
+
+## Крейты
 
 | Крейт | Роль |
 |---|---|
-| `orbita-core` | конфиг из env, логи, общие ошибки |
+| `orbita-core` | env-конфиг, логи, общие ошибки |
 | `orbita-proto` | prost-типы AAPI из вендоренных `.proto` |
-| `orbita-quasar` | облако для станции: sync, OAuth, директивы, HTTP-роутеры |
-| `orbita-processor` | «мозг»: LLM, JSON-ответы, функции, MCP |
-| `orbita-mcp-search` | MCP-мост к SearXNG |
-| `orbita-tts` | синтез: Vosk TTS ru 0.10 на `ort`, в проде на 9170 (CT 100) |
-| `orbita-asr` | потоковое распознавание (VAD/WS; GigaAM v3/v4 RNN-T на `ort`, CPU-путь; CUDA-фича) |
-| `orbita-station-sim` | симулятор станции: текст, голос, replay |
-| `orbita-dashboard` | веб-панель пайплайна и метрик |
-| `orbita-cli` | прогрев процессора и замер задержек |
-| `orbita-glagol` | спайк локального Glagol: mDNS, токен, команды станции |
-| `orbita-home` | Wiren Board MQTT: модель устройств, safe-write, stale, grants |
-| `orbita-agent` | ядро голосового канала: `/process`, директивы станции, SQLite, напоминания, LLM |
+| `orbita-quasar` | Rust-облако станции: sync, OAuth, директивы, HTTP/WS |
+| `orbita-station-adapter` | `/process`, fast paths, директивы, outbound |
+| `orbita-hermes-bridge` | Hermes gateway WebSocket JSON-RPC → NDJSON `/turn` |
+| `orbita-asr` | GigaAM v4 + TEN VAD, WebSocket `:8006` |
+| `orbita-tts-piper` / `alisa-rs-cpu` | Rust Piper TTS, Opus 48 кГц |
+| `orbita-home` / `orbita-home-mcp` | Wiren Board MQTT и MCP-фасад |
+| `orbita-tv` | Android TV Remote v2 и ADB |
+| `orbita-mcp-search` / `orbita-ddg-search` | MCP-поиск и DDG upstream |
+| `orbita-dashboard` | веб-панель пайплайна |
+| `orbita-station-sim` | симулятор станции |
+| `orbita-agent`, `orbita-processor`, `orbita-tts`, `orbita-glagol` | legacy, не в проде |
 
-## Структура
-
-```
-crates/          Rust workspace: сервисы и библиотеки
-deploy/
-  systemd/       unit-файлы и drop-in'ы
-  install/       скрипты установки для внешних сервисов и станции
-  proxy/         вендоренный конфиг https-proxy (nginx + генератор сертификатов)
-  processor/     наши шаблоны промптов (system/functions/state)
-  home/          пример конфига orbita-home
-  searxng/       настройки внешнего SearXNG
-  station/       hosts станции с доменами Яндекса
-  llama-json.gbnf  грамматика JSON для llama.cpp
-docs/
-  spec.md               целевая архитектура и требования
-  plan.md               план перехода на OpenClaw
-  state.md              короткий снимок текущего стенда
-  README.md             индекс документации
-```
-
-Сборка и запуск:
+## Сборка и проверки
 
 ```sh
-cargo build --release -p orbita-agent -p orbita-tv -p orbita-mcp-search -p orbita-dashboard -p orbita-cli
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Обновление — обычный `git pull`; сабмодулей нет.
+Полный workspace-прогон может требовать ONNX Runtime и модели; для быстрых
+изменений проверяй затронутые пакеты. Прод обновляется через systemd в LXC,
+без Docker.
 
-## Правила работы
+## Документация
 
-- Разработка идёт по SDD: изменение поведения и достигнутый результат фиксируются в
-  `docs/spec.md`, `docs/plan.md` и `docs/state.md`, в том же коммите.
-- Долгие операции (установка пакетов, перезапуски, цепочки `ssh` → `pct exec`) запускаются
-  фоном, а не блокирующей командой: длинная цепочка выглядит как зависание и её прерывают.
+- `docs/spec.md` — целевая архитектура и требования.
+- `docs/plan.md` — текущий план.
+- `docs/state.md` — фактическое состояние стенда.
+- `docs/README.md` — индекс.
 
-## Лицензия
-
-Собственный код этого репозитория — MIT, кроме портов чужого кода:
-`crates/orbita-quasar`, `crates/orbita-processor`, `crates/orbita-station-sim`,
-`crates/orbita-proto` — GPL-3.0, `crates/orbita-asr` — MPL-2.0.
-Вендоренные protobuf-схемы (`crates/orbita-proto/protos`) взяты из
-`v3rt3p/quasar-protos` и остаются под лицензией их авторов.
+История решений и старые замеры — в git-истории. Ветка `feat/yandex-search`
+сохраняет Яндекс-вариант HTML-поиска; в `main` — DuckDuckGo.
