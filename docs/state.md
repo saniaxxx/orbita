@@ -16,8 +16,10 @@ PVE `192.168.250.10` (PVE 9.1.2, i3-7350K, 15 GiB), GPU Tesla P4 8 ГБ,
 | 110 | `orbita-hermes` | `.106` | Hermes gateway + `orbita-hermes-bridge` :8082 |
 
 Станция — `192.168.250.112`; Wiren Board — `.110`; TCL — `.109`;
-Sber — `.111`. CT112 `orbita-strata` удалён; Strata/Qwen4/Inkling на P4
-признаны слишком медленными для голоса.
+Sber — `.111`. CT112 `orbita-strata` удалён. CT114 `orbita-inkling13`
+(`.114`, Debian 13, P4 passthrough) — выключенный стенд Inkling; модель
+MAPLE и llama.cpp b13032 лежат в `/root/models` и `/opt/llama`, P4
+возвращён `llama-hermes.service` (см. §8).
 
 ## 2. Голосовой путь
 
@@ -204,6 +206,12 @@ Tokio-таймеры, восстановление после рестарта, 
   восстановление после рестарта, доставка push/Telegram. Доставка
   at-most-once: падение ровно между удалением job и push теряет напоминание
   (дубли исключены). Telegram требует `TELEGRAM_BOT_TOKEN`.
+- Inkling на P4 (L3, 06.12): `AmSach/Inkling-2-Mini-MAPLE-Sub5GB-GGUF`
+  64exp Work (4,85 ГБ) и 56exp Blended (4,39 ГБ) запускаются через
+  llama.cpp b13032 CUDA 12.8: 4,99 / 4,75 ГиБ VRAM, загрузка ~75 с,
+  генерация ~21 tok/s, prefill 50–165 tok/s. Русский и tool-calling
+  деградируют в бессвязный текст/циклы; код с `--reasoning-budget 0`
+  работает. Для голоса не годится; `lokal`-рантайм требует Ampere+.
 - TCL после пересоздания CT111 требует сохранить
   `/etc/orbita/tv/tcl_gostinaya/` (cert/key), иначе pairing заново.
 - Старый `orbita-agent`/`orbita-processor`/`orbita-tts`/`orbita-glagol` —
