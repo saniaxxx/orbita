@@ -1,23 +1,29 @@
-//! Time commitments (D-26): reminders, alarms and timers belong to the core
-//! scheduler, not to the station.
+//! Time commitments (D-26): reminders and timers are owned by the adapter's
+//! native scheduler, not by the station.
 //!
-//! The adapter only *creates* jobs in the OpenClaw scheduler (`openclaw cron
-//! add`, a deterministic command payload, no LLM at fire time) and *receives*
-//! station deliveries on `/outbound`. Delivery goes where the user asked:
-//! back to this station (webhook → quasar push) or to Telegram (`announce`).
+//! Jobs are persisted as JSON, fired by a Tokio task, and delivered to the
+//! station through quasar push or to Telegram (`sendMessage`). A restart
+//! reloads the file and fires overdue jobs.
 
-use std::time::Duration;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
-use chrono::{DateTime, SecondsFormat, Utc};
-use serde_json::{Value, json};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::sync::{Mutex, Notify};
+use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Delivery {
     /// Push to a station through quasar.
     Station { device: String },
-    /// Announce to a Telegram chat through the OpenClaw channel.
+    /// Announce to a Telegram chat.
     Telegram { chat_id: String },
 }
 
@@ -119,91 +125,215 @@ pub fn due_at_local(at: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     Some(due.with_timezone(&Utc))
 }
 
-/// `openclaw cron add` as the scheduler client.
-pub struct OpenClawCliScheduler {
-    pub bin: String,
-    /// Adapter base the Gateway can reach, e.g. `http://127.0.0.1:8081`.
-    pub outbound_base: String,
-    pub outbound_key: String,
-    pub timeout: Duration,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Job {
+    id: String,
+    due_at: DateTime<Utc>,
+    text: String,
+    delivery: Delivery,
 }
 
-impl OpenClawCliScheduler {
-    pub fn arguments(&self, commitment: &Commitment) -> Vec<String> {
-        let at = commitment.due_at.to_rfc3339_opts(SecondsFormat::Secs, true);
-        let mut arguments = vec![
-            "cron".to_owned(),
-            "add".to_owned(),
-            "--name".to_owned(),
-            format!("orbita: {}", truncate(&commitment.text, 60)),
-            "--at".to_owned(),
-            at,
-            "--command-argv".to_owned(),
-            json!(["printf", "%s", commitment.text]).to_string(),
-            "--delete-after-run".to_owned(),
-        ];
-        match &commitment.delivery {
-            Delivery::Station { device } => {
-                arguments.push("--webhook".to_owned());
-                arguments.push(format!(
-                    "{}/outbound?device={}&key={}",
-                    self.outbound_base.trim_end_matches('/'),
-                    url_component(device),
-                    url_component(&self.outbound_key)
-                ));
+struct SchedulerState {
+    path: PathBuf,
+    jobs: Mutex<Vec<Job>>,
+    wake: Notify,
+    notifier: Option<Arc<dyn Notifier>>,
+    telegram: Option<Arc<TelegramNotifier>>,
+}
+
+/// Persistent in-process scheduler: JSON file, one Tokio task, station push
+/// or Telegram delivery. Delivery is at-most-once: a job is removed before the
+/// push, so a crash in that window loses the reminder instead of repeating it.
+pub struct NativeScheduler {
+    state: Arc<SchedulerState>,
+}
+
+impl NativeScheduler {
+    pub fn new(
+        path: impl Into<PathBuf>,
+        notifier: Option<Arc<dyn Notifier>>,
+        telegram: Option<Arc<TelegramNotifier>>,
+    ) -> Result<Self> {
+        let path = path.into();
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+        let jobs = load_jobs(&path);
+        tracing::info!(
+            path = %path.display(),
+            jobs = jobs.len(),
+            station_push = notifier.is_some(),
+            telegram = telegram.is_some(),
+            "native scheduler loaded"
+        );
+        let state = Arc::new(SchedulerState {
+            path,
+            jobs: Mutex::new(jobs),
+            wake: Notify::new(),
+            notifier,
+            telegram,
+        });
+        tokio::spawn(run(Arc::clone(&state)));
+        Ok(Self { state })
+    }
+}
+
+fn load_jobs(path: &Path) -> Vec<Job> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "cannot read commitments");
+            return Vec::new();
+        }
+    };
+    match serde_json::from_str(&text) {
+        Ok(jobs) => jobs,
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "cannot parse commitments");
+            Vec::new()
+        }
+    }
+}
+
+async fn run(state: Arc<SchedulerState>) {
+    loop {
+        let now = Utc::now();
+        let due = {
+            let mut jobs = state.jobs.lock().await;
+            let mut due = Vec::new();
+            let mut index = 0;
+            while index < jobs.len() {
+                if jobs[index].due_at <= now {
+                    due.push(jobs.remove(index));
+                } else {
+                    index += 1;
+                }
             }
-            Delivery::Telegram { chat_id } => {
-                arguments.extend([
-                    "--announce".to_owned(),
-                    "--channel".to_owned(),
-                    "telegram".to_owned(),
-                    "--to".to_owned(),
-                    chat_id.clone(),
-                ]);
+            due
+        };
+        if !due.is_empty() {
+            if let Err(error) = persist(&state.path, &state.jobs.lock().await).await {
+                tracing::warn!(error = format!("{error:#}"), "cannot persist commitments");
+            }
+            for job in due {
+                deliver(&state, &job).await;
             }
         }
-        arguments
+
+        let next = state.jobs.lock().await.iter().map(|job| job.due_at).min();
+        let wait = next
+            .map(|due_at| (due_at - Utc::now()).to_std().unwrap_or(Duration::ZERO))
+            .unwrap_or(Duration::from_secs(30))
+            .clamp(Duration::from_millis(50), Duration::from_secs(30));
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => {}
+            _ = state.wake.notified() => {}
+        }
     }
+}
+
+async fn deliver(state: &SchedulerState, job: &Job) {
+    let result = match (&job.delivery, &state.notifier, &state.telegram) {
+        (Delivery::Station { device }, Some(notifier), _) => notifier.push(device, &job.text).await,
+        (Delivery::Station { .. }, None, _) => Err(anyhow!("station push is not configured")),
+        (Delivery::Telegram { chat_id }, _, Some(telegram)) => {
+            telegram.send(chat_id, &job.text).await
+        }
+        (Delivery::Telegram { .. }, _, None) => Err(anyhow!("telegram is not configured")),
+    };
+    match result {
+        Ok(()) => tracing::info!(
+            job = %job.id,
+            delivery = ?job.delivery,
+            text = %job.text,
+            "commitment delivered"
+        ),
+        Err(error) => tracing::warn!(
+            job = %job.id,
+            delivery = ?job.delivery,
+            error = format!("{error:#}"),
+            "commitment delivery failed"
+        ),
+    }
+}
+
+async fn persist(path: &Path, jobs: &[Job]) -> Result<()> {
+    let path = path.to_owned();
+    let data = serde_json::to_vec_pretty(jobs).context("serializing commitments")?;
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, data)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    })
+    .await
+    .context("commitments write task")??;
+    Ok(())
 }
 
 #[async_trait]
-impl Scheduler for OpenClawCliScheduler {
+impl Scheduler for NativeScheduler {
     async fn schedule(&self, commitment: &Commitment) -> Result<String> {
-        let output = tokio::time::timeout(
-            self.timeout,
-            tokio::process::Command::new(&self.bin)
-                .args(self.arguments(commitment))
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .context("openclaw cron add timed out")?
-        .with_context(|| format!("running {}", self.bin))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if !output.status.success() {
-            bail!(
-                "openclaw cron add failed ({}): {}",
-                output.status,
-                truncate(
-                    &format!("{stdout} {}", String::from_utf8_lossy(&output.stderr)),
-                    300
-                )
-            );
+        let id = Uuid::new_v4().to_string();
+        let job = Job {
+            id: id.clone(),
+            due_at: commitment.due_at,
+            text: commitment.text.clone(),
+            delivery: commitment.delivery.clone(),
+        };
+        let mut jobs = self.state.jobs.lock().await;
+        jobs.push(job);
+        if let Err(error) = persist(&self.state.path, &jobs).await {
+            jobs.pop();
+            return Err(error);
         }
-        Ok(job_id(&stdout).unwrap_or_else(|| "unknown".to_owned()))
+        drop(jobs);
+        self.state.wake.notify_one();
+        Ok(id)
     }
 }
 
-/// The job id from `openclaw cron add` JSON output (the CLI may print a
-/// banner line first).
-fn job_id(stdout: &str) -> Option<String> {
-    let start = stdout.find('{')?;
-    let value: Value = serde_json::from_str(stdout[start..].trim()).ok()?;
-    value
-        .get("id")
-        .or_else(|| value.pointer("/job/id"))
-        .and_then(Value::as_str)
-        .map(str::to_owned)
+/// Telegram Bot API sender (`sendMessage`). The token never appears in logs.
+pub struct TelegramNotifier {
+    client: reqwest::Client,
+    token: String,
+}
+
+impl TelegramNotifier {
+    pub fn new(token: impl Into<String>) -> Result<Self> {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .context("building the Telegram client")?;
+        Ok(Self {
+            client,
+            token: token.into(),
+        })
+    }
+
+    pub async fn send(&self, chat_id: &str, text: &str) -> Result<()> {
+        let url = format!("https://api.telegram.org/bot{}/sendMessage", self.token);
+        let response = self
+            .client
+            .post(&url)
+            .json(&json!({"chat_id": chat_id, "text": text}))
+            .send()
+            .await
+            .context("POST Telegram sendMessage")?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            bail!(
+                "Telegram sendMessage returned {status}: {}",
+                truncate(&body, 200)
+            );
+        }
+        Ok(())
+    }
 }
 
 /// quasar `POST /devices/{duid}/push/text` (the legacy agent's channel).
@@ -269,6 +399,7 @@ fn truncate(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     #[test]
     fn channel_words_are_split_off() {
@@ -306,56 +437,97 @@ mod tests {
         assert!(note.is_none());
     }
 
-    #[test]
-    fn cli_arguments_carry_time_payload_and_delivery() {
-        let scheduler = OpenClawCliScheduler {
-            bin: "openclaw".into(),
-            outbound_base: "http://127.0.0.1:8081/".into(),
-            outbound_key: "k e/y".into(),
-            timeout: Duration::from_secs(5),
-        };
-        let due_at = DateTime::parse_from_rfc3339("2026-11-08T10:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let station = scheduler.arguments(&Commitment {
-            due_at,
-            text: "Напоминание: чай".into(),
-            delivery: Delivery::Station {
-                device: "LG00".into(),
-            },
-        });
-        assert!(
-            station
-                .windows(2)
-                .any(|pair| pair == ["--at", "2026-11-08T10:00:00Z"])
-        );
-        assert!(station.windows(2).any(|pair| pair[0] == "--command-argv"
-            && pair[1] == r#"["printf","%s","Напоминание: чай"]"#));
-        assert!(station.windows(2).any(|pair| pair[0] == "--webhook"
-            && pair[1] == "http://127.0.0.1:8081/outbound?device=LG00&key=k%20e%2Fy"));
-        let telegram = scheduler.arguments(&Commitment {
-            due_at,
-            text: "x".into(),
-            delivery: Delivery::Telegram {
-                chat_id: "42".into(),
-            },
-        });
-        assert!(
-            telegram
-                .windows(2)
-                .any(|pair| pair == ["--channel", "telegram"])
-        );
-        assert!(telegram.windows(2).any(|pair| pair == ["--to", "42"]));
-        assert!(!telegram.iter().any(|argument| argument == "--webhook"));
+    #[derive(Default)]
+    struct Collect {
+        pushes: std::sync::Mutex<Vec<(String, String)>>,
     }
 
-    #[test]
-    fn job_id_survives_a_banner_line() {
+    #[async_trait]
+    impl Notifier for Collect {
+        async fn push(&self, device: &str, text: &str) -> Result<()> {
+            self.pushes
+                .lock()
+                .unwrap()
+                .push((device.to_owned(), text.to_owned()));
+            Ok(())
+        }
+    }
+
+    fn temp_path() -> PathBuf {
+        std::env::temp_dir().join(format!("orbita-commitments-{}.json", Uuid::new_v4()))
+    }
+
+    #[tokio::test]
+    async fn native_scheduler_fires_due_jobs_and_clears_them() {
+        let path = temp_path();
+        let notifier = Arc::new(Collect::default());
+        let scheduler =
+            NativeScheduler::new(&path, Some(notifier.clone() as Arc<dyn Notifier>), None).unwrap();
+        scheduler
+            .schedule(&Commitment {
+                due_at: Utc::now() + chrono::Duration::milliseconds(100),
+                text: "Напоминание: чай".into(),
+                delivery: Delivery::Station {
+                    device: "duid-1".into(),
+                },
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(700)).await;
         assert_eq!(
-            job_id("OpenClaw 2026.11.1\n{\"id\":\"abc\",\"name\":\"x\"}"),
-            Some("abc".into())
+            notifier.pushes.lock().unwrap().as_slice(),
+            [("duid-1".to_owned(), "Напоминание: чай".to_owned())]
         );
-        assert_eq!(job_id("{\"job\":{\"id\":\"def\"}}"), Some("def".into()));
-        assert_eq!(job_id("no json"), None);
+        let saved: Vec<Value> =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(saved.is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn native_scheduler_reloads_and_fires_overdue_jobs() {
+        let path = temp_path();
+        let job = Job {
+            id: "old".into(),
+            due_at: Utc::now() - chrono::Duration::seconds(1),
+            text: "Напоминание: духовка".into(),
+            delivery: Delivery::Station {
+                device: "duid-1".into(),
+            },
+        };
+        std::fs::write(&path, serde_json::to_vec(&[job]).unwrap()).unwrap();
+        let notifier = Arc::new(Collect::default());
+        let _scheduler =
+            NativeScheduler::new(&path, Some(notifier.clone() as Arc<dyn Notifier>), None).unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(
+            notifier.pushes.lock().unwrap().as_slice(),
+            [("duid-1".to_owned(), "Напоминание: духовка".to_owned())]
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn native_scheduler_persists_future_jobs() {
+        let path = temp_path();
+        let notifier = Arc::new(Collect::default());
+        let scheduler =
+            NativeScheduler::new(&path, Some(notifier as Arc<dyn Notifier>), None).unwrap();
+        let id = scheduler
+            .schedule(&Commitment {
+                due_at: Utc::now() + chrono::Duration::hours(1),
+                text: "Напоминание: позвонить".into(),
+                delivery: Delivery::Station {
+                    device: "duid-1".into(),
+                },
+            })
+            .await
+            .unwrap();
+        let saved: Vec<Job> =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, id);
+        assert_eq!(saved[0].text, "Напоминание: позвонить");
+        let _ = std::fs::remove_file(&path);
     }
 }

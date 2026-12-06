@@ -16,14 +16,12 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::Query,
     extract::{
         State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
-    http::StatusCode,
     response::IntoResponse,
-    routing::{get, post},
+    routing::get,
 };
 use orbita_contracts::{CONTRACT_VERSION, DeviceAction, InboundEvent, InputKind};
 use serde::Deserialize;
@@ -38,7 +36,7 @@ use crate::curtain::{CurtainFastPath, CurtainOutcome};
 use crate::home::{HomeFastPath, HomeOutcome};
 use crate::journal::{self, IntentJournal};
 use crate::nas::{self, Confirmation, NasConfirmations, NasController, NasIntent};
-use crate::schedule::{Commitment, Notifier, Scheduler, choose_delivery, split_channel};
+use crate::schedule::{Commitment, Scheduler, choose_delivery, split_channel};
 use crate::search::SearchFastPath;
 use crate::sessions::StationSessions;
 use crate::speech;
@@ -75,12 +73,8 @@ pub struct AppState {
     pub core: Arc<dyn Core>,
     pub identity: Identity,
     pub core_name: String,
-    /// Core scheduler client (D-26); `None` keeps native station timers.
+    /// Native commitment scheduler (D-26); `None` keeps native station timers.
     pub scheduler: Option<Arc<dyn Scheduler>>,
-    /// Push channel for deliveries arriving on `/outbound`.
-    pub notifier: Option<Arc<dyn Notifier>>,
-    /// Shared secret in the webhook URL; `/outbound` is closed without it.
-    pub outbound_key: Option<String>,
     pub telegram_chat: Option<String>,
     /// Send the first sentence of a core reply early (D-19).
     pub stream_replies: bool,
@@ -114,8 +108,6 @@ impl AppState {
             identity,
             core_name: core_name.into(),
             scheduler: None,
-            notifier: None,
-            outbound_key: None,
             telegram_chat: None,
             stream_replies: false,
             sessions: StationSessions::default(),
@@ -136,73 +128,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/process", get(websocket))
-        .route("/outbound", post(outbound))
         .with_state(state)
-}
-
-#[derive(Debug, Deserialize)]
-struct OutboundQuery {
-    device: String,
-    #[serde(default)]
-    key: String,
-}
-
-/// Delivery from the core scheduler (OpenClaw cron webhook): speak the job
-/// summary on the station. 2xx tells the scheduler it was delivered.
-async fn outbound(
-    State(state): State<Arc<AppState>>,
-    Query(query): Query<OutboundQuery>,
-    Json(body): Json<Value>,
-) -> (StatusCode, Json<Value>) {
-    let Some(expected) = state.outbound_key.as_deref() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "outbound is not configured"})),
-        );
-    };
-    if !constant_time_eq(expected.as_bytes(), query.key.as_bytes()) {
-        warn!(device = %query.device, "outbound with a wrong key");
-        return (StatusCode::FORBIDDEN, Json(json!({"error": "forbidden"})));
-    }
-    let job = body.get("jobId").and_then(Value::as_str).unwrap_or("");
-    let status = body.get("status").and_then(Value::as_str).unwrap_or("");
-    let summary = body
-        .get("summary")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    if status != "ok" || summary.is_empty() {
-        warn!(%job, status, "outbound without a deliverable summary");
-        return (StatusCode::OK, Json(json!({"delivered": false})));
-    }
-    let Some(notifier) = state.notifier.as_deref() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "no push channel"})),
-        );
-    };
-    match notifier.push(&query.device, summary).await {
-        Ok(()) => {
-            info!(%job, device = %query.device, text = summary, "outbound delivered");
-            (StatusCode::OK, Json(json!({"delivered": true})))
-        }
-        Err(error) => {
-            warn!(%job, device = %query.device, error = format!("{error:#}"), "outbound push failed");
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({"error": "push failed"})),
-            )
-        }
-    }
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    left.len() == right.len()
-        && left
-            .iter()
-            .zip(right)
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            == 0
 }
 
 async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
@@ -443,7 +369,7 @@ async fn turn_in_session(
     result
 }
 
-/// A core turn (Hermes/OpenClaw), including the streamed first sentence.
+/// A Hermes turn, including the streamed first sentence.
 async fn core_turn(
     state: &AppState,
     functions: &StationFunctions,

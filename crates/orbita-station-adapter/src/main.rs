@@ -1,19 +1,15 @@
 //! `orbita-station-adapter`: quasar-compatible `/process` backed by the agent
-//! core (native Hermes bridge or the legacy OpenClaw endpoint).
+//! core (native Hermes bridge).
 //!
 //! Environment:
 //! - `HOST`/`PORT` — listen address (default `127.0.0.1:8081`);
-//! - `HERMES_URL` — native Hermes voice bridge base (e.g.
-//!   `http://192.168.250.106:8082`); when set, `OPENCLAW_*` is not used;
-//! - `OPENCLAW_URL` — legacy Gateway base (default `http://127.0.0.1:18789`);
-//! - `OPENCLAW_TOKEN` — Gateway bearer token (required);
-//! - `OPENCLAW_MODEL` — agent target (default `openclaw/default`);
+//! - `HERMES_URL` — Hermes voice bridge base (required, e.g.
+//!   `http://192.168.250.106:8082`);
 //! - `CORE_TIMEOUT_SECS` — per-request timeout (default 45);
 //! - `HOUSEHOLD`, `DEFAULT_DUID`, `DEVICE_ROOMS` (`duid=room,duid=room`);
-//! - scheduling (D-26): `OPENCLAW_BIN`, `OUTBOUND_BASE` (adapter URL the
-//!   Gateway can reach), `OUTBOUND_KEY` (webhook secret), `QUASAR_API_URL`
-//!   (station push), optional `TELEGRAM_CHAT_ID`. Without `OUTBOUND_KEY`
-//!   scheduling is off and timers stay native.
+//! - scheduler (D-26): `COMMITMENTS_PATH` (default
+//!   `/var/lib/orbita/commitments.json`), `QUASAR_API_URL` (station push),
+//!   optional `TELEGRAM_CHAT_ID` + `TELEGRAM_BOT_TOKEN`.
 //! - `STREAM_REPLIES` — send the first sentence of a core reply early (D-19);
 //!   TS-quasar must run with `PROCESSOR_STREAMING=true`;
 //! - `HOME_MCP_URL` (e.g. `http://192.168.250.103:8897/mcp`), optional
@@ -29,10 +25,10 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use anyhow::{Context, Result};
 use orbita_intent_model::IntentModel;
 use orbita_station_adapter::{
-    AppState, Core, CurtainFastPath, HermesConfig, HermesCore, HomeFastPath, Identity,
-    IntentJournal, McpHome, McpSearch, McpTv, NasConfig, NasConfirmations, NasController,
-    OpenClawConfig, OpenClawCore, SearchFastPath, TvFastPath, build_router,
-    schedule::{OpenClawCliScheduler, QuasarNotifier, Scheduler},
+    AppState, CurtainFastPath, HermesConfig, HermesCore, HomeFastPath, Identity, IntentJournal,
+    McpHome, McpSearch, McpTv, NasConfig, NasConfirmations, NasController, SearchFastPath,
+    TvFastPath, build_router,
+    schedule::{NativeScheduler, Notifier, QuasarNotifier, Scheduler, TelegramNotifier},
 };
 
 #[tokio::main]
@@ -52,61 +48,43 @@ async fn main() -> Result<()> {
         ..Default::default()
     };
     let non_empty = |key: &str| std::env::var(key).ok().filter(|value| !value.is_empty());
-    let outbound_key = non_empty("OUTBOUND_KEY");
-    let telegram_chat = non_empty("TELEGRAM_CHAT_ID");
-    let scheduler: Option<Arc<dyn Scheduler>> = outbound_key.as_ref().map(|key| {
-        Arc::new(OpenClawCliScheduler {
-            bin: orbita_core::env_or("OPENCLAW_BIN", "openclaw"),
-            outbound_base: orbita_core::env_or(
-                "OUTBOUND_BASE",
-                &format!("http://127.0.0.1:{port}"),
-            ),
-            outbound_key: key.clone(),
-            timeout: Duration::from_secs(20),
-        }) as Arc<dyn Scheduler>
-    });
 
-    // `HERMES_URL` selects the native Hermes gateway bridge. Otherwise the
-    // legacy OpenClaw OpenAI-compatible path stays available for comparison.
-    let hermes_url = non_empty("HERMES_URL");
-    let (core, core_name): (Arc<dyn Core>, String) = if let Some(url) = hermes_url {
-        let core = HermesCore::new(HermesConfig {
-            base_url: url.clone(),
-            timeout: Duration::from_secs(timeout),
-        })?;
-        (Arc::new(core), format!("hermes {url}"))
-    } else {
-        let token = std::env::var("OPENCLAW_TOKEN")
-            .ok()
-            .filter(|token| !token.is_empty())
-            .context("OPENCLAW_TOKEN is required unless HERMES_URL is set")?;
-        let config = OpenClawConfig {
-            base_url: orbita_core::env_or("OPENCLAW_URL", "http://127.0.0.1:18789"),
-            token,
-            model: orbita_core::env_or("OPENCLAW_MODEL", "openclaw/default"),
-            timeout: Duration::from_secs(timeout),
-            max_tool_rounds: 2,
-        };
-        let core_name = format!("openclaw {}", config.base_url);
-        let mut core = OpenClawCore::new(config)?;
-        if let Some(scheduler) = &scheduler {
-            core = core.with_scheduler(scheduler.clone(), telegram_chat.clone());
-        }
-        (Arc::new(core), core_name)
-    };
-    let mut state = AppState::new(core, identity, core_name);
-    state.scheduler = scheduler;
-    state.outbound_key = outbound_key;
-    state.telegram_chat = telegram_chat;
+    // Hermes is the only core. The native scheduler stores commitments itself;
+    // Telegram delivery needs its own bot token, otherwise the reply falls
+    // back to the station (`choose_delivery`).
+    let hermes_url = non_empty("HERMES_URL").context("HERMES_URL is required")?;
+    let core = HermesCore::new(HermesConfig {
+        base_url: hermes_url.clone(),
+        timeout: Duration::from_secs(timeout),
+    })?;
+    let mut state = AppState::new(Arc::new(core), identity, format!("hermes {hermes_url}"));
+
+    let notifier: Option<Arc<QuasarNotifier>> = non_empty("QUASAR_API_URL")
+        .map(|url| QuasarNotifier::new(url).map(Arc::new))
+        .transpose()?;
+    let telegram_token = non_empty("TELEGRAM_BOT_TOKEN");
+    let telegram = telegram_token
+        .as_deref()
+        .map(TelegramNotifier::new)
+        .transpose()?
+        .map(Arc::new);
+    state.telegram_chat = non_empty("TELEGRAM_CHAT_ID").filter(|_| telegram.is_some());
+    let commitments_path = non_empty("COMMITMENTS_PATH")
+        .unwrap_or_else(|| "/var/lib/orbita/commitments.json".to_owned());
+    let station_push = notifier.is_some();
+    let telegram_enabled = telegram.is_some();
+    let scheduler: Arc<dyn Scheduler> = Arc::new(NativeScheduler::new(
+        &commitments_path,
+        notifier.map(|notifier| notifier as Arc<dyn Notifier>),
+        telegram,
+    )?);
+    state.scheduler = Some(scheduler);
     state.stream_replies =
         orbita_core::env_bool("STREAM_REPLIES", false).map_err(anyhow::Error::msg)?;
     let idle: u64 =
         orbita_core::env_parse("SESSION_IDLE_SECS", 60u64).map_err(anyhow::Error::msg)?;
     state.sessions =
         orbita_station_adapter::sessions::StationSessions::new(Duration::from_secs(idle));
-    if let Some(url) = non_empty("QUASAR_API_URL") {
-        state.notifier = Some(Arc::new(QuasarNotifier::new(url)?));
-    }
     if let Some(url) = non_empty("HOME_MCP_URL") {
         let ttl: u64 =
             orbita_core::env_parse("HOME_DEVICES_TTL_SECS", 60u64).map_err(anyhow::Error::msg)?;
@@ -159,8 +137,8 @@ async fn main() -> Result<()> {
         tv = state.tv.is_some(),
         search = state.search.is_some(),
         nas = state.nas.is_some(),
-        push = state.notifier.is_some(),
-        telegram = state.telegram_chat.is_some(),
+        push = station_push,
+        telegram = telegram_enabled,
         stream = state.stream_replies,
         session_idle_secs = idle,
         "adapter configured"

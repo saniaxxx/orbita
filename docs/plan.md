@@ -63,7 +63,6 @@ mobile и web остаются интерфейсами к одному ядру
 
 - Удалить/архивировать `orbita-agent`, `orbita-processor`, `orbita-tts`,
   `orbita-glagol` после подтверждения, что Hermes покрывает их сценарии.
-- Убрать оставшиеся упоминания OpenClaw из актуальных документов и deploy.
 
 ## Rollback
 

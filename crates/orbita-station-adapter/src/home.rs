@@ -52,8 +52,7 @@ pub struct HomeCommandResult {
     pub reason: Option<String>,
 }
 
-/// home-MCP over MCP (tool names are unprefixed; the `home_` prefix belongs to
-/// the OpenClaw client configuration).
+/// home-MCP over MCP (tool names are unprefixed).
 pub struct McpHome {
     client: orbita_mcp_client::McpClient,
 }

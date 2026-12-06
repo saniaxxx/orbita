@@ -1,6 +1,5 @@
-//! End-to-end `/process` contract with a fake core, and the OpenClaw client
-//! against a fake Gateway. The `prepare` map is the real one captured from
-//! TS quasar.
+//! End-to-end `/process` contract with a fake core. The `prepare` map is the
+//! real one captured from TS quasar.
 
 use std::sync::{
     Arc, Mutex,
@@ -10,15 +9,13 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
-use axum::{Json, Router, http::HeaderMap, routing::post};
 use futures_util::{SinkExt, StreamExt};
 use orbita_contracts::{DeviceAction, InboundEvent};
 use orbita_station_adapter::{
     AppState, Core, CoreTurn, CurtainFastPath, HomeFastPath, Identity, IntentClassifier, McpHome,
-    NasBackend, NasConfig, NasConfirmations, NasController, OpenClawConfig, OpenClawCore,
-    Prediction, Slot, build_router,
+    NasBackend, NasConfig, NasConfirmations, NasController, Prediction, Slot, build_router,
     home::{HomeCommandResult, HomeCommands, HomeDevice},
-    schedule::{Commitment, Delivery, Notifier, Scheduler},
+    schedule::{Commitment, Delivery, Scheduler},
     server::{EMPTY_REPLY, FALLBACK_REPLY},
 };
 use serde_json::{Value, json};
@@ -144,22 +141,6 @@ impl Scheduler for FakeScheduler {
         let mut jobs = self.jobs.lock().unwrap();
         jobs.push(commitment.clone());
         Ok(format!("job-{}", jobs.len()))
-    }
-}
-
-#[derive(Default)]
-struct FakeNotifier {
-    pushes: Mutex<Vec<(String, String)>>,
-}
-
-#[async_trait]
-impl Notifier for FakeNotifier {
-    async fn push(&self, device: &str, text: &str) -> Result<()> {
-        self.pushes
-            .lock()
-            .unwrap()
-            .push((device.to_owned(), text.to_owned()));
-        Ok(())
     }
 }
 
@@ -650,156 +631,6 @@ async fn telegram_reminders_are_announced_when_connected() {
     );
 }
 
-#[tokio::test]
-async fn outbound_requires_the_key_and_pushes_the_summary() {
-    let notifier = Arc::new(FakeNotifier::default());
-    let mut state = test_state(Arc::new(FakeCore::default()), identity(), "fake");
-    state.notifier = Some(notifier.clone());
-    state.outbound_key = Some("secret".into());
-    let base = format!("http://{}", serve_state(state).await);
-    let client = reqwest::Client::new();
-    let body = json!({"jobId": "j1", "action": "finished", "status": "ok",
-        "summary": "Напоминание: проверить чай"});
-
-    let wrong = client
-        .post(format!("{base}/outbound?device=duid-kids&key=nope"))
-        .json(&body)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(wrong.status(), 403);
-    assert!(notifier.pushes.lock().unwrap().is_empty());
-
-    let right = client
-        .post(format!("{base}/outbound?device=duid-kids&key=secret"))
-        .json(&body)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(right.status(), 200);
-    assert_eq!(
-        notifier.pushes.lock().unwrap().as_slice(),
-        &[(
-            "duid-kids".to_owned(),
-            "Напоминание: проверить чай".to_owned()
-        )]
-    );
-}
-
-// --- OpenClaw client against a fake Gateway ---------------------------------
-
-#[derive(Default)]
-struct Gateway {
-    requests: Mutex<Vec<(HeaderMap, Value)>>,
-}
-
-async fn fake_gateway(gateway: Arc<Gateway>) -> String {
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(move |headers: HeaderMap, Json(body): Json<Value>| {
-            let gateway = gateway.clone();
-            async move {
-                let round = {
-                    let mut requests = gateway.requests.lock().unwrap();
-                    requests.push((headers, body));
-                    requests.len()
-                };
-                Json(if round == 1 {
-                    json!({"choices": [{"finish_reason": "tool_calls", "message": {
-                        "role": "assistant", "content": "",
-                        "tool_calls": [{"id": "call_1", "type": "function", "function": {
-                            "name": "reminder_create",
-                            "arguments": "{\"in_seconds\": 300, \"text\": \"достать пиццу\"}"
-                        }}]
-                    }}]})
-                } else {
-                    json!({"choices": [{"finish_reason": "stop", "message": {
-                        "role": "assistant", "content": "Напомню через пять минут."
-                    }}]})
-                })
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    format!("http://{addr}")
-}
-
-#[tokio::test]
-async fn openclaw_client_tools_round_trip() {
-    let gateway = Arc::new(Gateway::default());
-    let base_url = fake_gateway(gateway.clone()).await;
-    let scheduler = Arc::new(FakeScheduler::default());
-    let core = OpenClawCore::new(OpenClawConfig {
-        base_url,
-        token: "secret".into(),
-        model: "openclaw/default".into(),
-        timeout: Duration::from_secs(5),
-        max_tool_rounds: 2,
-    })
-    .unwrap()
-    .with_scheduler(scheduler.clone(), None);
-
-    let identity = Identity::default();
-    let functions = orbita_station_adapter::StationFunctions::from_prepare(&prepare()).unwrap();
-    let event = orbita_station_adapter::server::inbound_event(
-        &identity,
-        &functions,
-        "duid-1",
-        "через пять минуток скажи достать пиццу",
-        false,
-    );
-    let started = chrono::Utc::now();
-    let turn = core.turn(&event).await.unwrap();
-    assert_eq!(turn.text, "Напомню через пять минут.");
-    assert!(turn.actions.is_empty());
-
-    let jobs = scheduler.jobs.lock().unwrap();
-    assert_eq!(jobs.len(), 1);
-    assert_eq!(jobs[0].text, "Напоминание: достать пиццу");
-    assert_eq!(
-        jobs[0].delivery,
-        Delivery::Station {
-            device: "duid-1".into()
-        }
-    );
-    let delay = (jobs[0].due_at - started).num_seconds();
-    assert!((299..=301).contains(&delay), "due in ~300 s, got {delay}");
-
-    let requests = gateway.requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-    let (headers, first) = &requests[0];
-    assert_eq!(headers["authorization"], "Bearer secret");
-    assert!(
-        headers["x-openclaw-session-key"]
-            .to_str()
-            .unwrap()
-            .starts_with("station:duid-1:")
-    );
-    assert_eq!(first["model"], "openclaw/default");
-    // Voice turns carry the spoken-style instructions first.
-    assert_eq!(first["messages"][0]["role"], "system");
-    assert_eq!(first["messages"][1]["role"], "user");
-    let tools: Vec<_> = first["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|tool| tool["function"]["name"].as_str().unwrap())
-        .collect();
-    // D-26: no volume tools; the only client tool is the scheduler.
-    assert_eq!(tools, vec!["reminder_create"]);
-    // The follow-up answers the client tool call so the agent can finish.
-    let (_, second) = &requests[1];
-    let messages = second["messages"].as_array().unwrap();
-    let tool_message = messages.last().unwrap();
-    assert_eq!(tool_message["role"], "tool");
-    assert_eq!(tool_message["tool_call_id"], "call_1");
-    assert!(tool_message["content"].as_str().unwrap().starts_with("ok:"));
-}
-
 // --- Streaming (D-19) ---------------------------------------------------------
 
 /// A core that says its first sentence early, then finishes later.
@@ -927,112 +758,6 @@ async fn intents_are_never_streamed() {
         directive_names(&first["data"]),
         vec!["smart_speaker_set_sound_volume_louder"]
     );
-}
-
-/// A Gateway that streams SSE: round 1 a client tool call, round 2 text.
-async fn streaming_gateway(rounds: Arc<Mutex<Vec<Value>>>) -> String {
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(move |Json(body): Json<Value>| {
-            let rounds = rounds.clone();
-            async move {
-                assert_eq!(body["stream"], true);
-                let round = {
-                    let mut rounds = rounds.lock().unwrap();
-                    rounds.push(body);
-                    rounds.len()
-                };
-                let chunk = |delta: Value, finish: Value| {
-                    format!(
-                        "data: {}\n\n",
-                        json!({"object": "chat.completion.chunk",
-                               "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
-                    )
-                };
-                let mut sse = chunk(json!({"role": "assistant"}), Value::Null);
-                if round == 1 {
-                    sse += &chunk(
-                        json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
-                                "function": {"name": "reminder_create", "arguments": ""}}]}),
-                        Value::Null,
-                    );
-                    sse += &chunk(
-                        json!({"tool_calls": [{"index": 0, "function": {
-                            "arguments": "{\"in_seconds\": 60, \"text\": \"чай\"}"}}]}),
-                        Value::Null,
-                    );
-                    sse += &chunk(json!({}), json!("tool_calls"));
-                } else {
-                    for token in [
-                        "Поставила",
-                        " напоминание",
-                        " через",
-                        " минуту.",
-                        " Не",
-                        " забудь",
-                        " про",
-                        " чай.",
-                    ] {
-                        sse += &chunk(json!({"content": token}), Value::Null);
-                    }
-                    sse += &chunk(json!({}), json!("stop"));
-                }
-                sse += "data: [DONE]\n\n";
-                ([("content-type", "text/event-stream")], sse)
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    format!("http://{addr}")
-}
-
-#[tokio::test]
-async fn openclaw_streaming_parses_sse_with_client_tools() {
-    let rounds = Arc::new(Mutex::new(Vec::new()));
-    let scheduler = Arc::new(FakeScheduler::default());
-    let core = OpenClawCore::new(OpenClawConfig {
-        base_url: streaming_gateway(rounds.clone()).await,
-        token: "secret".into(),
-        model: "openclaw/default".into(),
-        timeout: Duration::from_secs(5),
-        max_tool_rounds: 2,
-    })
-    .unwrap()
-    .with_scheduler(scheduler.clone(), None);
-    let functions = orbita_station_adapter::StationFunctions::from_prepare(&prepare()).unwrap();
-    let event = orbita_station_adapter::server::inbound_event(
-        &Identity::default(),
-        &functions,
-        "duid-1",
-        "напомни про чай через минуту",
-        false,
-    );
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let turn = core.turn_streaming(&event, tx).await.unwrap();
-    assert_eq!(
-        turn.text,
-        "Поставила напоминание через минуту. Не забудь про чай."
-    );
-    assert_eq!(
-        rx.recv().await.as_deref(),
-        Some("Поставила напоминание через минуту.")
-    );
-    assert_eq!(rx.recv().await, None);
-    assert_eq!(scheduler.jobs.lock().unwrap().len(), 1);
-    let rounds = rounds.lock().unwrap();
-    assert_eq!(rounds.len(), 2);
-    let tool_message = rounds[1]["messages"]
-        .as_array()
-        .unwrap()
-        .last()
-        .unwrap()
-        .clone();
-    assert_eq!(tool_message["role"], "tool");
-    assert_eq!(tool_message["tool_call_id"], "call_1");
 }
 
 #[tokio::test]

@@ -83,8 +83,8 @@ impl Default for StationSessions {
     }
 }
 
-/// `station:<duid>:<Moscow start time>`: readable in the OpenClaw dashboard
-/// and old sessions can be cleaned up by prefix and age.
+/// `station:<duid>:<Moscow start time>`: readable in logs; old sessions can
+/// be cleaned up by prefix and age.
 fn new_key(duid: &str, now: DateTime<Utc>) -> String {
     let moscow = now.with_timezone(&FixedOffset::east_opt(3 * 3600).expect("valid offset"));
     format!("station:{duid}:{}", moscow.format("%Y-%m-%d-%H%M%S"))

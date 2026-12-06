@@ -200,7 +200,7 @@ pub struct CommandParams {
     pub confirm: Option<String>,
 }
 
-/// MCP clients (OpenClaw's zod validator) reject the bare `true` schema that
+/// Strict MCP clients reject the bare `true` schema that
 /// schemars emits for `serde_json::Value`; spell out the accepted types.
 fn command_value_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
@@ -437,7 +437,7 @@ mod tests {
 
     #[test]
     fn tool_input_properties_are_object_schemas() {
-        // OpenClaw refuses a server whose tool property schema is a bare
+        // Strict MCP clients refuse a server whose tool property schema is a bare
         // boolean (`"value": true`), so every property must be an object.
         for tool in HomeServer::tool_router().list_all() {
             let properties = tool

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Station interface: quasar /process in front of the agent core (OpenClaw)"
+description = "Station interface: quasar /process in front of the agent core (Hermes)"
 
 [dependencies]
 anyhow.workspace = true

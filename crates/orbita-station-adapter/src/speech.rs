@@ -105,13 +105,13 @@ mod tests {
                 " —",
                 " голосовой",
                 " ассистент",
-                " OpenClaw",
+                " Орбита",
                 ".",
                 " Я",
                 " умею",
             ],
         );
-        assert_eq!(first.as_deref(), Some("Я — голосовой ассистент OpenClaw."));
+        assert_eq!(first.as_deref(), Some("Я — голосовой ассистент Орбита."));
         assert!(splitter.emitted());
         // Later deltas never produce a second cut.
         assert_eq!(splitter.push(" ещё. Много. "), None);
