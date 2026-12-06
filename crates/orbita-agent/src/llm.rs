@@ -79,7 +79,7 @@ impl OpenAiClient {
     }
 
     /// Attach a GBNF grammar to every request. Keeping the grammar on the
-    /// request, not on the llama-server, lets OpenClaw use the same endpoint
+    /// request, not on the llama-server, lets other clients share the endpoint
     /// without the agent's JSON constraint.
     pub fn with_grammar(mut self, grammar: Option<String>) -> Self {
         self.grammar = grammar;

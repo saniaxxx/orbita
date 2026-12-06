@@ -77,7 +77,7 @@ Backup on CT100: `/root/backup-qsg-eou-20261108/`.
   final 2.59 s; long phrase final 7.17 s with full text; pause phrase final
   3.84 s with full text; every final `reason=eou_silence`. `llama` stayed
   active, no new restarts.
-- **Voice through the simulator (Vosk TTS → Ogg → quasar, warm OpenClaw):**
+- **Voice through the simulator (Vosk TTS → Ogg → quasar, warm core):**
   short `Алиса, ты кто?` first audio 1.5 s on the second (warm) turn; long
   phrase 5.5 s (first audio 4.6 s); full question 7.7 s; question with a 0.5 s
   pause after `Алиса` 2.4 s. Each turn returned the full ASR text and an
