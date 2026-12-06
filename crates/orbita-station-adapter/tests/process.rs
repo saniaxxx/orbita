@@ -301,6 +301,9 @@ async fn intents_run_locally_without_the_core() {
     let level = process(&url, Some(prepare()), "громкость 4").await;
     assert_eq!(level["directives"][0]["arguments"], json!({"volume": 4}));
 
+    let quiet = process(&url, Some(prepare()), "минимальная громкость").await;
+    assert_eq!(quiet["directives"][0]["arguments"], json!({"volume": 1}));
+
     let timer = process(&url, Some(prepare()), "поставь таймер на две минуты").await;
     assert_eq!(timer["text"], "Таймер на 2 минуты.");
     assert_eq!(
@@ -1126,6 +1129,19 @@ async fn nas_status_is_answered_without_the_core() {
         core.events.lock().unwrap().is_empty(),
         "core must not be called"
     );
+}
+
+#[tokio::test]
+async fn nas_status_accepts_the_asr_homophone() {
+    let core = Arc::new(FakeCore::default());
+    let nas = Arc::new(FakeNas::default());
+    let url = serve_nas(core.clone(), nas.clone()).await;
+
+    nas.online.store(false, Ordering::SeqCst);
+    // ASR writes «нас» where the user said NAS; the adapter folds it back.
+    let off = process(&url, None, "статус нас.").await;
+    assert_eq!(off["text"], "NAS выключен.");
+    assert!(core.events.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

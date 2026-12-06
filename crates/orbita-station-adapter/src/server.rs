@@ -524,7 +524,7 @@ async fn model_turn(
     let model = state.intent_model.as_ref()?;
     // Training data is lowercased with `ё` folded to `е`; keep inference in
     // the same alphabet ("статус NAS" and "статус nas" must agree).
-    let normalized = event.text.to_lowercase().replace('ё', "е");
+    let normalized = normalize_for_model(&event.text);
     let prediction = match model.classify(&normalized) {
         Ok(prediction) => prediction,
         Err(error) => {
@@ -560,13 +560,7 @@ async fn model_turn(
     };
     let mut local = event.clone();
     local.text = canonical;
-    // The intent name encodes its family; use it when the domain head
-    // disagrees (seen as `nas_status` + domain `none`).
-    let domain = if prediction.domain == "none" {
-        intent_domain(&prediction.intent)
-    } else {
-        prediction.domain.as_str()
-    };
+    let domain = effective_domain(&prediction, &normalized);
     let result = match domain {
         "light" => home_turn(state, &local, dry_run).await,
         "cover" => curtain_turn(state, &local, dry_run).await,
@@ -583,6 +577,70 @@ async fn model_turn(
         log_journal(state, event, "no_executor", Some(&prediction), None);
     }
     result
+}
+
+/// Lowercase and fold `ё` for the model, and spell out NAS when ASR writes
+/// the homophone «нас» after a status/power verb. Training data uses `nas`.
+fn normalize_for_model(text: &str) -> String {
+    let lowered = text.to_lowercase().replace('ё', "е");
+    let mut out = String::with_capacity(lowered.len());
+    let mut previous = String::new();
+    for (index, raw) in lowered.split(' ').enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        let base = raw.trim_matches(|character: char| !character.is_alphabetic());
+        let nas_context = matches!(
+            previous.as_str(),
+            "статус"
+                | "включи"
+                | "выключи"
+                | "запусти"
+                | "отключи"
+                | "погаси"
+                | "подними"
+                | "поднять"
+                | "работает"
+                | "ли"
+                | "включен"
+                | "выключен"
+        );
+        if nas_context && base == "нас" {
+            out.push_str(&raw.replacen("нас", "nas", 1));
+        } else {
+            out.push_str(raw);
+        }
+        previous.clear();
+        previous.push_str(base);
+    }
+    out
+}
+
+/// TV words that make «громкость» a TV command. Without one, volume always
+/// belongs to the station, never to a TV in another room.
+fn has_tv_word(text: &str) -> bool {
+    text.split(|character: char| !character.is_alphanumeric())
+        .any(|word| {
+            word == "тв"
+                || word.starts_with("телевиз")
+                || word.starts_with("телик")
+                || word.starts_with("телек")
+        })
+}
+
+fn effective_domain<'a>(prediction: &'a Prediction, text: &str) -> &'a str {
+    let tv_word = has_tv_word(text);
+    if prediction.intent == "tv_volume" && !tv_word {
+        return "station";
+    }
+    if prediction.intent == "station_volume" && tv_word {
+        return "tv";
+    }
+    if prediction.domain == "none" {
+        intent_domain(&prediction.intent)
+    } else {
+        prediction.domain.as_str()
+    }
 }
 
 /// Family encoded in an intent label (`nas_status` → `nas`).
@@ -1319,6 +1377,42 @@ fn device_id(metadata: &Metadata, default_duid: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nas_homophone_is_normalized_only_in_context() {
+        assert_eq!(normalize_for_model("Статус НАС."), "статус nas.");
+        assert_eq!(normalize_for_model("работает ли нас"), "работает ли nas");
+        assert_eq!(normalize_for_model("как у нас дела"), "как у нас дела");
+    }
+
+    #[test]
+    fn tv_volume_needs_an_explicit_tv_word() {
+        let prediction = |intent: &str, domain: &str| Prediction {
+            intent: intent.into(),
+            domain: domain.into(),
+            confidence: 0.9,
+            slots: Vec::new(),
+        };
+        assert_eq!(
+            effective_domain(&prediction("tv_volume", "tv"), "убавь громкость"),
+            "station"
+        );
+        assert_eq!(
+            effective_domain(&prediction("tv_volume", "tv"), "громкость телевизора"),
+            "tv"
+        );
+        assert_eq!(
+            effective_domain(
+                &prediction("station_volume", "station"),
+                "сделай громче в телеке"
+            ),
+            "tv"
+        );
+        assert_eq!(
+            effective_domain(&prediction("nas_status", "none"), "статус нас"),
+            "nas"
+        );
+    }
 
     #[test]
     fn strips_the_wake_word_only_as_a_prefix() {

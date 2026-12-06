@@ -58,7 +58,7 @@ pub fn volume(text: &str) -> Option<VolumeChange> {
     if text.is_empty() || text.contains("напомни") {
         return None;
     }
-    if let Some(level) = volume_level(&text) {
+    if let Some(level) = volume_level(&text).or_else(|| volume_extreme(&text)) {
         return Some(VolumeChange::Set(level.clamp(1, 10)));
     }
     if text.contains("громче") || text.contains("плохо слышно") || volume_verb(&text, LOUDER)
@@ -92,6 +92,25 @@ fn volume_verb(text: &str, stems: &[&str]) -> bool {
         && words
             .iter()
             .any(|word| stems.iter().any(|stem| word.starts_with(stem)))
+}
+
+/// «минимальная/на минимум» → 1, «максимальная/на максимум» → 10.
+fn volume_extreme(text: &str) -> Option<u8> {
+    if text.contains("минимальн")
+        || text.contains("минимум")
+        || text.contains("самая тихая")
+        || text.contains("самый тихий")
+    {
+        return Some(1);
+    }
+    if text.contains("максимальн")
+        || text.contains("максимум")
+        || text.contains("самая громкая")
+        || text.contains("самый громкий")
+    {
+        return Some(10);
+    }
+    None
 }
 
 fn volume_level(text: &str) -> Option<u8> {
@@ -258,6 +277,9 @@ mod tests {
         assert_eq!(volume("потише"), Some(VolumeChange::Quieter));
         assert_eq!(volume("убавь громкость"), Some(VolumeChange::Quieter));
         assert_eq!(volume("громкость 5"), Some(VolumeChange::Set(5)));
+        assert_eq!(volume("минимальная громкость"), Some(VolumeChange::Set(1)));
+        assert_eq!(volume("сделай на максимум"), Some(VolumeChange::Set(10)));
+        assert_eq!(volume("самая тихая громкость"), Some(VolumeChange::Set(1)));
         assert_eq!(
             volume("установи громкость на 7"),
             Some(VolumeChange::Set(7))
