@@ -28,9 +28,9 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use orbita_station_adapter::{
-    AppState, Core, HermesConfig, HermesCore, HomeFastPath, Identity, McpHome, McpSearch, McpTv,
-    NasConfig, NasConfirmations, NasController, OpenClawConfig, OpenClawCore, SearchFastPath,
-    TvFastPath, build_router,
+    AppState, Core, CurtainFastPath, HermesConfig, HermesCore, HomeFastPath, Identity, McpHome,
+    McpSearch, McpTv, NasConfig, NasConfirmations, NasController, OpenClawConfig, OpenClawCore,
+    SearchFastPath, TvFastPath, build_router,
     schedule::{OpenClawCliScheduler, QuasarNotifier, Scheduler},
 };
 
@@ -109,8 +109,13 @@ async fn main() -> Result<()> {
     if let Some(url) = non_empty("HOME_MCP_URL") {
         let ttl: u64 =
             orbita_core::env_parse("HOME_DEVICES_TTL_SECS", 60u64).map_err(anyhow::Error::msg)?;
+        let token = non_empty("HOME_MCP_TOKEN");
         state.home = Some(Arc::new(HomeFastPath::new(
-            Arc::new(McpHome::new(url, non_empty("HOME_MCP_TOKEN"))),
+            Arc::new(McpHome::new(url.clone(), token.clone())),
+            Duration::from_secs(ttl),
+        )));
+        state.curtains = Some(Arc::new(CurtainFastPath::new(
+            Arc::new(McpHome::new(url, token)),
             Duration::from_secs(ttl),
         )));
     }
@@ -134,6 +139,7 @@ async fn main() -> Result<()> {
     tracing::info!(
         scheduling = state.scheduler.is_some(),
         home = state.home.is_some(),
+        curtains = state.curtains.is_some(),
         tv = state.tv.is_some(),
         search = state.search.is_some(),
         nas = state.nas.is_some(),

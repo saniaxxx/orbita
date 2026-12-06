@@ -205,15 +205,12 @@ impl Adb {
         }
         self.shell(&["input", "keyevent", "223"]).await?;
         sleep(Duration::from_secs(2)).await;
-        let after = self.power_state().await;
-        Ok(format!(
-            "TV: {}",
-            if after == Some(true) {
-                "не удалось выключить"
-            } else {
-                "выключен"
-            }
-        ))
+        // A keyevent can be accepted while the panel stays awake. Returning Ok
+        // here used to make the adapter speak «Выключено.» over a working TV.
+        if self.power_state().await == Some(true) {
+            return Err("TV не выключился: остался в Awake".to_owned());
+        }
+        Ok("TV: выключен".to_owned())
     }
 
     async fn volume(&self, action: &str, level: Option<i32>) -> Result<String, String> {

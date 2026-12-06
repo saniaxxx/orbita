@@ -596,6 +596,176 @@
           "payload_off": null
         }
       ]
+    },
+    {
+      "id": "dooya_0x0101",
+      "room": "спальня",
+      "kind": "curtain",
+      "integration": "wirenboard",
+      "external_id": "dooya_0x0101",
+      "aliases": ["штора в спальне", "штора спальня"],
+      "meta_error_topic": "/devices/dooya_0x0101/controls/Position/meta/error",
+      "capabilities": [
+        {
+          "name": "position",
+          "type": "number",
+          "min": 0,
+          "max": 100,
+          "unit": "%",
+          "readable": true,
+          "writable": true,
+          "risk": "safe",
+          "state_topic": "/devices/dooya_0x0101/controls/Position",
+          "command_topic": "/devices/dooya_0x0101/controls/Position/on",
+          "ack": false
+        },
+        {
+          "name": "stop",
+          "type": "bool",
+          "readable": false,
+          "writable": true,
+          "risk": "safe",
+          "command_topic": "/devices/dooya_0x0101/controls/Stop/on",
+          "payload_on": "1",
+          "ack": false
+        }
+      ]
+    },
+    {
+      "id": "dooya_0x0201",
+      "room": "детская",
+      "kind": "curtain",
+      "integration": "wirenboard",
+      "external_id": "dooya_0x0201",
+      "aliases": ["штора в детской", "штора детская"],
+      "meta_error_topic": "/devices/dooya_0x0201/controls/Position/meta/error",
+      "capabilities": [
+        {
+          "name": "position",
+          "type": "number",
+          "min": 0,
+          "max": 100,
+          "unit": "%",
+          "readable": true,
+          "writable": true,
+          "risk": "safe",
+          "state_topic": "/devices/dooya_0x0201/controls/Position",
+          "command_topic": "/devices/dooya_0x0201/controls/Position/on",
+          "ack": false
+        },
+        {
+          "name": "stop",
+          "type": "bool",
+          "readable": false,
+          "writable": true,
+          "risk": "safe",
+          "command_topic": "/devices/dooya_0x0201/controls/Stop/on",
+          "payload_on": "1",
+          "ack": false
+        }
+      ]
+    },
+    {
+      "id": "dooya_0x0301",
+      "room": "кабинет",
+      "kind": "curtain",
+      "integration": "wirenboard",
+      "external_id": "dooya_0x0301",
+      "aliases": ["штора в кабинете", "штора кабинет"],
+      "meta_error_topic": "/devices/dooya_0x0301/controls/Position/meta/error",
+      "capabilities": [
+        {
+          "name": "position",
+          "type": "number",
+          "min": 0,
+          "max": 100,
+          "unit": "%",
+          "readable": true,
+          "writable": true,
+          "risk": "safe",
+          "state_topic": "/devices/dooya_0x0301/controls/Position",
+          "command_topic": "/devices/dooya_0x0301/controls/Position/on",
+          "ack": false
+        },
+        {
+          "name": "stop",
+          "type": "bool",
+          "readable": false,
+          "writable": true,
+          "risk": "safe",
+          "command_topic": "/devices/dooya_0x0301/controls/Stop/on",
+          "payload_on": "1",
+          "ack": false
+        }
+      ]
+    },
+    {
+      "id": "dooya_0x0401",
+      "room": "зал",
+      "kind": "curtain",
+      "integration": "wirenboard",
+      "external_id": "dooya_0x0401",
+      "aliases": ["левая штора в зале", "штора зал левая"],
+      "meta_error_topic": "/devices/dooya_0x0401/controls/Position/meta/error",
+      "capabilities": [
+        {
+          "name": "position",
+          "type": "number",
+          "min": 0,
+          "max": 100,
+          "unit": "%",
+          "readable": true,
+          "writable": true,
+          "risk": "safe",
+          "state_topic": "/devices/dooya_0x0401/controls/Position",
+          "command_topic": "/devices/dooya_0x0401/controls/Position/on",
+          "ack": false
+        },
+        {
+          "name": "stop",
+          "type": "bool",
+          "readable": false,
+          "writable": true,
+          "risk": "safe",
+          "command_topic": "/devices/dooya_0x0401/controls/Stop/on",
+          "payload_on": "1",
+          "ack": false
+        }
+      ]
+    },
+    {
+      "id": "dooya_0x0402",
+      "room": "зал",
+      "kind": "curtain",
+      "integration": "wirenboard",
+      "external_id": "dooya_0x0402",
+      "aliases": ["правая штора в зале", "штора зал правая"],
+      "meta_error_topic": "/devices/dooya_0x0402/controls/Position/meta/error",
+      "capabilities": [
+        {
+          "name": "position",
+          "type": "number",
+          "min": 0,
+          "max": 100,
+          "unit": "%",
+          "readable": true,
+          "writable": true,
+          "risk": "safe",
+          "state_topic": "/devices/dooya_0x0402/controls/Position",
+          "command_topic": "/devices/dooya_0x0402/controls/Position/on",
+          "ack": false
+        },
+        {
+          "name": "stop",
+          "type": "bool",
+          "readable": false,
+          "writable": true,
+          "risk": "safe",
+          "command_topic": "/devices/dooya_0x0402/controls/Stop/on",
+          "payload_on": "1",
+          "ack": false
+        }
+      ]
     }
   ]
 }

@@ -41,6 +41,7 @@ fn config(url: String) -> HomeConfig {
                 payload_on: None,
                 payload_off: None,
                 stale_after_ms: None,
+                ack: true,
                 feedback: None,
             }],
         })

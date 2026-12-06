@@ -36,6 +36,8 @@ pub struct HomeDevice {
     pub room: String,
     pub kind: String,
     #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
     pub state: Value,
     #[serde(default)]
     pub writable: Vec<String>,
@@ -274,6 +276,7 @@ mod tests {
             id: id.into(),
             room: room.into(),
             kind: "light".into(),
+            aliases: Vec::new(),
             state,
             writable: writable.iter().map(|item| (*item).to_owned()).collect(),
         }

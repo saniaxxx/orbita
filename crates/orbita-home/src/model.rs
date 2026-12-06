@@ -63,6 +63,11 @@ pub struct Capability {
     pub payload_off: Option<String>,
     #[serde(default)]
     pub stale_after_ms: Option<u64>,
+    /// Wait for a matching state report before answering `executed`.
+    /// Set false for slow actuators (curtains): the command is accepted after
+    /// publish, and the position arrives later on the state topic.
+    #[serde(default = "default_true")]
+    pub ack: bool,
     #[serde(default)]
     pub feedback: Option<FeedbackBinding>,
 }
@@ -376,6 +381,7 @@ mod tests {
             payload_on: None,
             payload_off: None,
             stale_after_ms: None,
+            ack: true,
             feedback: None,
         }
     }

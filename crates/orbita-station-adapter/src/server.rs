@@ -32,6 +32,7 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use crate::core::Core;
+use crate::curtain::{CurtainFastPath, CurtainOutcome};
 use crate::home::{HomeFastPath, HomeOutcome};
 use crate::nas::{self, Confirmation, NasConfirmations, NasController, NasIntent};
 use crate::schedule::{Commitment, Notifier, Scheduler, choose_delivery, split_channel};
@@ -43,6 +44,7 @@ use crate::tv::{TvFastPath, TvIntent};
 
 pub const FALLBACK_REPLY: &str = "Извини, не получилось.";
 pub const EMPTY_REPLY: &str = "Я вас не расслышала. Повторите, пожалуйста.";
+pub const WAKE_REPLY: &str = "Слушаю.";
 
 #[derive(Debug, Clone)]
 pub struct Identity {
@@ -84,6 +86,8 @@ pub struct AppState {
     /// Fast path for common home commands (D-27); `None` disables it and
     /// every turn goes to the core.
     pub home: Option<Arc<HomeFastPath>>,
+    /// Fast path for Dooya curtains; shares the home-MCP connection settings.
+    pub curtains: Option<Arc<CurtainFastPath>>,
     /// Fast path for TV power and volume; `None` leaves TV phrases to the core.
     pub tv: Option<Arc<TvFastPath>>,
     /// Fast path for current-information questions through search MCP.
@@ -107,6 +111,7 @@ impl AppState {
             stream_replies: false,
             sessions: StationSessions::default(),
             home: None,
+            curtains: None,
             tv: None,
             search: None,
             nas: None,
@@ -381,6 +386,21 @@ async fn turn_in_session(
         return result;
     }
 
+    // A wake-only frame ("Алиса.") carries no request. Sending it to the LLM
+    // wastes a slot and lets the model answer from stale context, e.g. claim
+    // «Выключено.» after an earlier TV turn. Ask the user to repeat instead.
+    if is_wake_only(&event.text) {
+        let result = TurnResult {
+            text: WAKE_REPLY.into(),
+            directives: Vec::new(),
+            route: "wake",
+            first_part_ms: None,
+            should_listen: true,
+        };
+        log_turn(&event, &result, started);
+        return result;
+    }
+
     // D-29: a dry run never reaches the core, the scheduler or a device.
     if event.dry_run {
         let result = dry_run_turn(state, &event).await;
@@ -412,6 +432,12 @@ async fn turn_in_session(
 
     // Common home commands (D-27): resolve and execute without the model.
     if let Some(result) = home_turn(state, &event, false).await {
+        log_turn(&event, &result, started);
+        return result;
+    }
+
+    // Curtains are slow actuators; they share the home-MCP catalogue.
+    if let Some(result) = curtain_turn(state, &event, false).await {
         log_turn(&event, &result, started);
         return result;
     }
@@ -498,6 +524,9 @@ async fn turn_in_session(
 /// scheduler job, no MQTT command and no core call.
 async fn dry_run_turn(state: &AppState, event: &InboundEvent) -> TurnResult {
     if let Some(result) = home_turn(state, event, true).await {
+        return result;
+    }
+    if let Some(result) = curtain_turn(state, event, true).await {
         return result;
     }
     if let Some(result) = tv_turn(state, event, true).await {
@@ -622,6 +651,66 @@ async fn search_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> O
     }
 }
 
+/// Dooya curtains (D-27): position/stop through home-MCP. `None` means the
+/// phrase is not an unambiguous curtain command; the turn continues.
+async fn curtain_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Option<TurnResult> {
+    let curtains = state.curtains.as_ref()?;
+    let outcome = curtains
+        .run(
+            &event.text,
+            event.room.as_deref(),
+            &event.request_id,
+            dry_run,
+        )
+        .await?;
+    let result = match outcome {
+        CurtainOutcome::Done(text) => {
+            info!(text = %text, "curtain intent");
+            TurnResult {
+                text,
+                directives: Vec::new(),
+                route: "curtain_intent",
+                first_part_ms: None,
+                should_listen: false,
+            }
+        }
+        CurtainOutcome::Planned(text) => {
+            info!(text = %text, "curtain dry run");
+            TurnResult {
+                text,
+                directives: Vec::new(),
+                route: "curtain_dry_run",
+                first_part_ms: None,
+                should_listen: false,
+            }
+        }
+        CurtainOutcome::Partial(text) => {
+            warn!(text = %text, "curtain fast path partially failed");
+            TurnResult {
+                text,
+                directives: Vec::new(),
+                route: "curtain_error",
+                first_part_ms: None,
+                should_listen: false,
+            }
+        }
+        CurtainOutcome::Fallthrough(reason) => {
+            warn!(
+                reason = reason.as_deref().unwrap_or(""),
+                "curtain fast path unavailable"
+            );
+            TurnResult {
+                text: "Не получилось управлять шторами.".to_owned(),
+                directives: Vec::new(),
+                route: "curtain_error",
+                first_part_ms: None,
+                should_listen: false,
+            }
+        }
+    };
+    Some(result)
+}
+
 /// TV power and volume (D-27): resolves the room through `orbita-tv` MCP.
 async fn tv_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Option<TurnResult> {
     let tv = state.tv.as_ref()?;
@@ -636,19 +725,31 @@ async fn tv_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Optio
         });
     }
     match tv.execute(&intent).await {
-        Ok(text) => {
+        Ok(reply) if reply.ok => {
             // The TV MCP returns a full state summary. The station speaks a
             // short confirmation; details belong in logs, not in a voice turn.
-            let reply = match &intent {
+            let text = match &intent {
                 TvIntent::Power { on: true, .. } => "Включено.".to_owned(),
                 TvIntent::Power { on: false, .. } => "Выключено.".to_owned(),
                 TvIntent::Volume { .. } => "Громкость изменена.".to_owned(),
-                TvIntent::State { .. } => text,
+                TvIntent::State { .. } => reply.message,
             };
             Some(TurnResult {
-                text: reply,
+                text,
                 directives: Vec::new(),
                 route: "tv_intent",
+                first_part_ms: None,
+                should_listen: false,
+            })
+        }
+        Ok(reply) => {
+            // The TV may have ignored the key, or the phrase was ambiguous.
+            // Never confirm an action that was not verified.
+            warn!(message = %reply.message, "TV fast path reported failure");
+            Some(TurnResult {
+                text: tv_failure_text(&intent, &reply.message),
+                directives: Vec::new(),
+                route: "tv_error",
                 first_part_ms: None,
                 should_listen: false,
             })
@@ -664,6 +765,29 @@ async fn tv_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Optio
             })
         }
     }
+}
+
+/// Short spoken reason for a failed TV command; technical detail stays in logs.
+fn tv_failure_text(intent: &TvIntent, message: &str) -> String {
+    let lower = message.to_lowercase();
+    if lower.contains("несколько") || lower.contains("укажи") {
+        return match intent {
+            TvIntent::Power { on: true, .. } => "Телевизоров несколько. Какой включить?",
+            TvIntent::Power { on: false, .. } => "Телевизоров несколько. Какой выключить?",
+            _ => "Телевизоров несколько. Какой?",
+        }
+        .to_owned();
+    }
+    if lower.contains("уже выключен") || lower.contains("недоступен") {
+        return "Уже выключено.".to_owned();
+    }
+    match intent {
+        TvIntent::Power { on: true, .. } => "Не получилось включить телевизор.",
+        TvIntent::Power { on: false, .. } => "Не получилось выключить телевизор.",
+        TvIntent::Volume { .. } => "Не получилось изменить громкость телевизора.",
+        TvIntent::State { .. } => "Не получилось получить состояние телевизора.",
+    }
+    .to_owned()
 }
 
 /// NAS voice control: status, Wake-on-LAN and a confirmed poweroff. `None`
@@ -965,6 +1089,18 @@ pub fn station_session_key(duid: &str, now: chrono::DateTime<chrono::Utc>) -> St
     format!("station:{duid}:{}", moscow.format("%Y-%m-%d"))
 }
 
+/// `true` for a frame that contains only the wake word and punctuation
+/// ("Алиса", "алекса!", "Алиса, ") — there is no request to execute.
+pub fn is_wake_only(text: &str) -> bool {
+    let trimmed = text.trim().trim_matches(|character: char| {
+        character.is_whitespace() || matches!(character, ',' | '!' | '.' | ':' | ';')
+    });
+    matches!(
+        trimmed.to_lowercase().as_str(),
+        "алиса" | "алекса" | "алиса алекса" | "алекса алиса"
+    )
+}
+
 /// The wake word is an interface detail: "Алиса, сделай громче" → "сделай громче".
 pub fn strip_wake_word(text: &str) -> &str {
     let trimmed = text.trim();
@@ -1009,6 +1145,17 @@ mod tests {
     }
 
     #[test]
+    fn detects_wake_only_frames() {
+        for text in ["Алиса", "алекса!", "  Алиса, ", "Алиса Алекса"] {
+            assert!(is_wake_only(text), "{text:?}");
+        }
+        for text in ["Алиса, сделай громче", "позови Алису", "Алиса включи"]
+        {
+            assert!(!is_wake_only(text), "{text:?}");
+        }
+    }
+
+    #[test]
     fn device_id_prefers_metadata() {
         let metadata = Metadata {
             internal: json!({"deviceId": "duid-1"}),
@@ -1043,5 +1190,33 @@ mod tests {
         assert_eq!(station_session_key("d", late), "station:d:2026-11-09");
         let json = serde_json::to_string(&event).unwrap();
         assert!(!json.contains("smart_speaker"));
+    }
+
+    #[test]
+    fn tv_failures_are_spoken_honestly() {
+        let off = TvIntent::Power {
+            on: false,
+            room: None,
+        };
+        assert_eq!(
+            tv_failure_text(&off, "TCL: не удалось выключить"),
+            "Не получилось выключить телевизор."
+        );
+        assert_eq!(
+            tv_failure_text(&off, "Ошибка: телевизоров несколько, укажи какой"),
+            "Телевизоров несколько. Какой выключить?"
+        );
+        assert_eq!(
+            tv_failure_text(&off, "TCL: уже выключен или недоступен (timeout)"),
+            "Уже выключено."
+        );
+        let on = TvIntent::Power {
+            on: true,
+            room: None,
+        };
+        assert_eq!(
+            tv_failure_text(&on, "TCL: не включился"),
+            "Не получилось включить телевизор."
+        );
     }
 }

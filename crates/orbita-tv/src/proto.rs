@@ -171,6 +171,10 @@ pub const KEYCODE_DPAD_CENTER: i32 = 23;
 pub const KEYCODE_VOLUME_UP: i32 = 24;
 pub const KEYCODE_VOLUME_DOWN: i32 = 25;
 pub const KEYCODE_POWER: i32 = 26;
+/// Android's explicit standby/wake keys. Some TVs ignore `KEYCODE_POWER`
+/// over Remote v2 but accept `SLEEP`/`WAKEUP`.
+pub const KEYCODE_SLEEP: i32 = 223;
+pub const KEYCODE_WAKEUP: i32 = 224;
 pub const KEYCODE_MEDIA_PLAY_PAUSE: i32 = 85;
 pub const KEYCODE_MEDIA_NEXT: i32 = 87;
 pub const KEYCODE_MEDIA_PREVIOUS: i32 = 88;
@@ -203,10 +207,13 @@ pub fn key_code(name: &str) -> Option<i32> {
         "VOLUME_UP" => KEYCODE_VOLUME_UP,
         "VOLUME_DOWN" => KEYCODE_VOLUME_DOWN,
         "MUTE" => KEYCODE_MUTE,
+        "SLEEP" => KEYCODE_SLEEP,
+        "WAKEUP" | "WAKE" => KEYCODE_WAKEUP,
         "PLAY_PAUSE" | "MEDIA_PLAY_PAUSE" => KEYCODE_MEDIA_PLAY_PAUSE,
         "NEXT" | "MEDIA_NEXT" => KEYCODE_MEDIA_NEXT,
         "PREVIOUS" | "MEDIA_PREVIOUS" => KEYCODE_MEDIA_PREVIOUS,
         "STOP" | "MEDIA_STOP" => KEYCODE_MEDIA_STOP,
+        "POWER" => KEYCODE_POWER,
         "TV" => KEYCODE_TV,
         "INPUT" | "TV_INPUT" => KEYCODE_TV_INPUT,
         "HDMI1" | "HDMI_1" | "TV_INPUT_HDMI_1" => KEYCODE_TV_INPUT_HDMI_1,
@@ -221,6 +228,12 @@ pub fn key_code(name: &str) -> Option<i32> {
 mod tests {
     use super::*;
     use prost::Message;
+
+    #[test]
+    fn maps_explicit_power_keys() {
+        assert_eq!(key_code("sleep"), Some(KEYCODE_SLEEP));
+        assert_eq!(key_code("wakeup"), Some(KEYCODE_WAKEUP));
+    }
 
     #[test]
     fn round_trips_a_key_message() {
@@ -242,6 +255,8 @@ mod tests {
         assert_eq!(key_code("KEYCODE_DPAD_UP"), Some(KEYCODE_DPAD_UP));
         assert_eq!(key_code("ok"), Some(KEYCODE_DPAD_CENTER));
         assert_eq!(key_code("hdmi2"), Some(KEYCODE_TV_INPUT_HDMI_2));
-        assert_eq!(key_code("power"), None);
+        // `tv_key` still rejects POWER before this lookup; the code is here
+        // for diagnostics and for the explicit power path.
+        assert_eq!(key_code("power"), Some(KEYCODE_POWER));
     }
 }

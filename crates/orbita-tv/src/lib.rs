@@ -22,7 +22,7 @@ use rmcp::{
         StreamableHttpService, session::local::LocalSessionManager,
     },
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Mutex;
 
@@ -31,6 +31,39 @@ use crate::protocol::TvLink;
 
 const KEY_NOT_ALLOWED: &str =
     "POWER через tv_key запрещён: используй tv_power, он проверяет состояние";
+
+/// Machine-readable result of `power`/`volume`.
+///
+/// The station adapter must not speak «Выключено.» just because the tool
+/// returned some text: a remote-v2 key can be accepted while the TV stays on,
+/// and an ambiguous device returns an error string. `ok` is true only when the
+/// requested state was verified.
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolReply {
+    pub ok: bool,
+    pub message: String,
+}
+
+impl ToolReply {
+    pub fn ok(message: impl Into<String>) -> Self {
+        Self {
+            ok: true,
+            message: message.into(),
+        }
+    }
+
+    pub fn failed(message: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            message: message.into(),
+        }
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self)
+            .unwrap_or_else(|_| r#"{"ok":false,"message":"serialization failed"}"#.to_owned())
+    }
+}
 
 #[derive(Clone)]
 pub struct TvServer {
@@ -186,63 +219,117 @@ impl TvServer {
     }
 
     #[tool(
-        description = "Включить или выключить телевизор. Всегда указывай on=true/false, не toggle. Для включения из ждущего режима используется Wake-on-LAN, если задан MAC."
+        description = "Включить или выключить телевизор. Всегда указывай on=true/false, не toggle. Возвращает JSON {ok, message}; ok=true только если запрошенное состояние подтверждено."
     )]
     pub async fn power(&self, Parameters(params): Parameters<PowerParams>) -> String {
         let device = match self.device(params.device.as_deref()) {
             Ok(device) => device,
-            Err(error) => return format!("Ошибка: {error}"),
+            Err(error) => return ToolReply::failed(format!("Ошибка: {error}")).to_json(),
         };
         let lock = match self.lock(device) {
             Ok(lock) => lock,
-            Err(error) => return format!("Ошибка: {error}"),
+            Err(error) => return ToolReply::failed(format!("Ошибка: {error}")).to_json(),
         };
         let _guard = lock.lock().await;
         if device.is_adb() {
             let action = if params.on { "on" } else { "off" };
             return match self.run_adb(device, &["power", action]).await {
-                Ok(text) => format!("{}: {text}", device.name()),
-                Err(error) => format!("{}: {error}", device.name()),
+                Ok(text) => ToolReply::ok(format!("{}: {text}", device.name())).to_json(),
+                Err(error) => ToolReply::failed(format!("{}: {error}", device.name())).to_json(),
             };
         }
         if !device.is_remote_v2() {
-            return format!(
+            return ToolReply::failed(format!(
                 "{}: протокол {} пока не поддерживает включение/выключение",
                 device.name(),
                 device.protocol
-            );
+            ))
+            .to_json();
         }
         if params.on {
             let mut link = match open_with_wake(device).await {
                 Ok(link) => link,
-                Err(error) => return format!("{}: не включился ({error})", device.name()),
+                Err(error) => {
+                    return ToolReply::failed(format!("{}: не включился ({error})", device.name()))
+                        .to_json();
+                }
             };
+            let current = match current_power(&mut link).await {
+                Ok(current) => current,
+                Err(error) => {
+                    return ToolReply::failed(format!(
+                        "{}: не удалось определить состояние ({error})",
+                        device.name()
+                    ))
+                    .to_json();
+                }
+            };
+            if current == Some(true) {
+                return ToolReply::ok(format!("{}: уже включён", device.name())).to_json();
+            }
+            if current.is_none() {
+                return ToolReply::failed(format!(
+                    "{}: не удалось определить состояние питания",
+                    device.name()
+                ))
+                .to_json();
+            }
             match link.set_power(true).await {
                 Ok(state) if state.is_on == Some(true) => {
-                    format!("{}: {}", device.name(), state.summary())
+                    ToolReply::ok(format!("{}: {}", device.name(), state.summary())).to_json()
                 }
                 Ok(state) => {
                     tracing::warn!(device = %device.id, state = %state.summary(), "TV did not turn on");
-                    format!("{}: не удалось включить", device.name())
+                    ToolReply::failed(format!("{}: не удалось включить", device.name())).to_json()
                 }
-                Err(error) => format!("{}: ошибка включения ({error})", device.name()),
+                Err(error) => {
+                    ToolReply::failed(format!("{}: ошибка включения ({error})", device.name()))
+                        .to_json()
+                }
             }
         } else {
             let mut link = match TvLink::open(device).await {
                 Ok(link) => link,
                 Err(error) => {
-                    return format!("{}: уже выключен или недоступен ({error})", device.name());
+                    return ToolReply::failed(format!(
+                        "{}: уже выключен или недоступен ({error})",
+                        device.name()
+                    ))
+                    .to_json();
                 }
             };
+            let current = match current_power(&mut link).await {
+                Ok(current) => current,
+                Err(error) => {
+                    return ToolReply::failed(format!(
+                        "{}: не удалось определить состояние ({error})",
+                        device.name()
+                    ))
+                    .to_json();
+                }
+            };
+            if current == Some(false) {
+                return ToolReply::ok(format!("{}: уже выключен", device.name())).to_json();
+            }
+            if current.is_none() {
+                return ToolReply::failed(format!(
+                    "{}: не удалось определить состояние питания",
+                    device.name()
+                ))
+                .to_json();
+            }
             match link.set_power(false).await {
                 Ok(state) if state.is_on == Some(false) => {
-                    format!("{}: {}", device.name(), state.summary())
+                    ToolReply::ok(format!("{}: {}", device.name(), state.summary())).to_json()
                 }
                 Ok(state) => {
                     tracing::warn!(device = %device.id, state = %state.summary(), "TV did not turn off");
-                    format!("{}: не удалось выключить", device.name())
+                    ToolReply::failed(format!("{}: не удалось выключить", device.name())).to_json()
                 }
-                Err(error) => format!("{}: ошибка выключения ({error})", device.name()),
+                Err(error) => {
+                    ToolReply::failed(format!("{}: ошибка выключения ({error})", device.name()))
+                        .to_json()
+                }
             }
         }
     }
@@ -286,22 +373,26 @@ impl TvServer {
     }
 
     #[tool(
-        description = "Громкость телевизора: action=up/down/mute/unmute/set. Для set укажи level 0–100."
+        description = "Громкость телевизора: action=up/down/mute/unmute/set. Для set укажи level 0–100. Возвращает JSON {ok, message}."
     )]
     pub async fn volume(&self, Parameters(params): Parameters<VolumeParams>) -> String {
         let device = match self.device(params.device.as_deref()) {
             Ok(device) => device,
-            Err(error) => return format!("Ошибка: {error}"),
+            Err(error) => return ToolReply::failed(format!("Ошибка: {error}")).to_json(),
         };
         let lock = match self.lock(device) {
             Ok(lock) => lock,
-            Err(error) => return format!("Ошибка: {error}"),
+            Err(error) => return ToolReply::failed(format!("Ошибка: {error}")).to_json(),
         };
         let _guard = lock.lock().await;
         if device.is_adb() {
             let action = params.action.to_lowercase();
             if action == "mute" || action == "unmute" {
-                return format!("{}: mute/unmute для ADB пока не поддержан", device.name());
+                return ToolReply::failed(format!(
+                    "{}: mute/unmute для ADB пока не поддержан",
+                    device.name()
+                ))
+                .to_json();
             }
             let result = match action.as_str() {
                 "set" => match params.level {
@@ -315,13 +406,22 @@ impl TvServer {
                 _ => Err(format!("неизвестное действие громкости {}", params.action)),
             };
             return match result {
-                Ok(text) => format!("{}: {text}", device.name()),
-                Err(error) => format!("{}: ошибка громкости ({error})", device.name()),
+                Ok(text) => ToolReply::ok(format!("{}: {text}", device.name())).to_json(),
+                Err(error) => {
+                    ToolReply::failed(format!("{}: ошибка громкости ({error})", device.name()))
+                        .to_json()
+                }
             };
         }
         let mut link = match TvLink::open(device).await {
             Ok(link) => link,
-            Err(error) => return format!("{}: не удалось подключиться ({error})", device.name()),
+            Err(error) => {
+                return ToolReply::failed(format!(
+                    "{}: не удалось подключиться ({error})",
+                    device.name()
+                ))
+                .to_json();
+            }
         };
         let _ = link.drain_for(Duration::from_millis(500)).await;
         let action = params.action.to_lowercase();
@@ -349,8 +449,11 @@ impl TvServer {
             _ => Err(format!("неизвестное действие громкости {}", params.action)),
         };
         match result {
-            Ok(state) => format!("{}: {}", device.name(), state.summary()),
-            Err(error) => format!("{}: ошибка громкости ({error})", device.name()),
+            Ok(state) => ToolReply::ok(format!("{}: {}", device.name(), state.summary())).to_json(),
+            Err(error) => {
+                ToolReply::failed(format!("{}: ошибка громкости ({error})", device.name()))
+                    .to_json()
+            }
         }
     }
 
@@ -489,6 +592,14 @@ fn app_link(app: &str) -> String {
     }
 }
 
+/// Read the TV's current power state before sending POWER. A fresh link
+/// starts with `is_on=None`, and `set_power` would otherwise send a blind
+/// toggle: asking to turn off an already-off TV would turn it on.
+async fn current_power(link: &mut TvLink) -> Result<Option<bool>, String> {
+    link.drain_for(Duration::from_millis(700)).await?;
+    Ok(link.state().is_on)
+}
+
 async fn open_with_wake(device: &TvDevice) -> Result<TvLink, String> {
     match TvLink::open(device).await {
         Ok(link) => Ok(link),
@@ -543,6 +654,18 @@ async fn health() -> Json<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_result_is_machine_readable() {
+        assert_eq!(
+            ToolReply::ok("TCL: выключен").to_json(),
+            r#"{"ok":true,"message":"TCL: выключен"}"#
+        );
+        assert_eq!(
+            ToolReply::failed("TCL: не удалось выключить").to_json(),
+            r#"{"ok":false,"message":"TCL: не удалось выключить"}"#
+        );
+    }
 
     #[test]
     fn maps_known_apps_to_deep_links() {

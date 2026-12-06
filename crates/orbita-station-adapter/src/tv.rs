@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use orbita_mcp_client::McpClient;
@@ -36,6 +37,23 @@ impl TvIntent {
             Self::Power { on: false, .. } => "Проверка: выключила бы телевизор.",
             Self::Volume { .. } => "Проверка: изменила бы громкость телевизора.",
             Self::State { .. } => "Проверка: проверила бы состояние телевизора.",
+        }
+    }
+}
+
+/// Result of a TV command. `ok=false` carries the reason; the adapter must not
+/// turn it into «Выключено.».
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct TvReply {
+    pub ok: bool,
+    pub message: String,
+}
+
+impl TvReply {
+    fn success(message: impl Into<String>) -> Self {
+        Self {
+            ok: true,
+            message: message.into(),
         }
     }
 }
@@ -147,13 +165,13 @@ fn normalize(text: &str) -> String {
 
 #[async_trait]
 pub trait TvCommands: Send + Sync {
-    async fn power(&self, device: Option<&str>, on: bool) -> Result<String>;
+    async fn power(&self, device: Option<&str>, on: bool) -> Result<TvReply>;
     async fn volume(
         &self,
         device: Option<&str>,
         action: &str,
         level: Option<u32>,
-    ) -> Result<String>;
+    ) -> Result<TvReply>;
     async fn state(&self, device: Option<&str>) -> Result<String>;
 }
 
@@ -175,12 +193,17 @@ impl McpTv {
             .await
             .with_context(|| format!("calling TV tool {tool}"))
     }
+
+    async fn call_reply(&self, tool: &str, arguments: Value) -> Result<TvReply> {
+        let text = self.call(tool, arguments).await?;
+        Ok(parse_reply(&text))
+    }
 }
 
 #[async_trait]
 impl TvCommands for McpTv {
-    async fn power(&self, device: Option<&str>, on: bool) -> Result<String> {
-        self.call("power", json!({"device": device, "on": on}))
+    async fn power(&self, device: Option<&str>, on: bool) -> Result<TvReply> {
+        self.call_reply("power", json!({"device": device, "on": on}))
             .await
     }
 
@@ -189,8 +212,8 @@ impl TvCommands for McpTv {
         device: Option<&str>,
         action: &str,
         level: Option<u32>,
-    ) -> Result<String> {
-        self.call(
+    ) -> Result<TvReply> {
+        self.call_reply(
             "volume",
             json!({"device": device, "action": action, "level": level}),
         )
@@ -200,6 +223,31 @@ impl TvCommands for McpTv {
     async fn state(&self, device: Option<&str>) -> Result<String> {
         self.call("state", json!({"device": device})).await
     }
+}
+
+/// New `orbita-tv` returns `{ok, message}`. During a rolling deploy the older
+/// text-only server may still be running: never treat its known failure
+/// strings as success.
+fn parse_reply(text: &str) -> TvReply {
+    if let Ok(reply) = serde_json::from_str::<TvReply>(text) {
+        return reply;
+    }
+    TvReply {
+        ok: !looks_like_failure(text),
+        message: text.to_owned(),
+    }
+}
+
+fn looks_like_failure(text: &str) -> bool {
+    let text = text.to_lowercase();
+    text.starts_with("ошибка:")
+        || text.contains("не удалось")
+        || text.contains("не включился")
+        || text.contains("ошибка включения")
+        || text.contains("ошибка выключения")
+        || text.contains("ошибка громкости")
+        || text.contains("не поддерживает включение")
+        || text.contains("недоступен")
 }
 
 pub struct TvFastPath {
@@ -215,7 +263,7 @@ impl TvFastPath {
         parse(text, event_room)
     }
 
-    pub async fn execute(&self, intent: &TvIntent) -> Result<String> {
+    pub async fn execute(&self, intent: &TvIntent) -> Result<TvReply> {
         match intent {
             TvIntent::Power { on, room } => self.commands.power(room.as_deref(), *on).await,
             TvIntent::Volume {
@@ -223,7 +271,11 @@ impl TvFastPath {
                 level,
                 room,
             } => self.commands.volume(room.as_deref(), action, *level).await,
-            TvIntent::State { room } => self.commands.state(room.as_deref()).await,
+            TvIntent::State { room } => self
+                .commands
+                .state(room.as_deref())
+                .await
+                .map(TvReply::success),
         }
     }
 }
@@ -268,6 +320,28 @@ mod tests {
                 room: None
             })
         );
+    }
+
+    #[test]
+    fn parses_structured_and_legacy_tv_replies() {
+        assert_eq!(
+            parse_reply(r#"{"ok":true,"message":"TCL: выключен"}"#),
+            TvReply {
+                ok: true,
+                message: "TCL: выключен".into()
+            }
+        );
+        assert_eq!(
+            parse_reply(r#"{"ok":false,"message":"телевизоров несколько"}"#),
+            TvReply {
+                ok: false,
+                message: "телевизоров несколько".into()
+            }
+        );
+        // Old text-only server: known failures must not become success.
+        assert!(!parse_reply("TCL Smart TV Pro: не удалось выключить").ok);
+        assert!(!parse_reply("Ошибка: телевизоров несколько, укажи какой").ok);
+        assert!(parse_reply("TCL Smart TV Pro: выключен, громкость 25 из 100").ok);
     }
 
     #[test]

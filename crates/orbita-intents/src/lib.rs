@@ -7,6 +7,7 @@
 //! channel-independent; an adapter decides whether its device can execute the
 //! intent and how to express it.
 
+pub mod curtain;
 pub mod home;
 pub mod reminder;
 pub mod russian;

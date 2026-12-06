@@ -6,6 +6,7 @@
 //! [`server`]; the core sees contracts.
 
 pub mod core;
+pub mod curtain;
 pub mod hermes;
 pub mod home;
 pub mod nas;
@@ -18,6 +19,7 @@ pub mod station;
 pub mod tv;
 
 pub use crate::core::{Core, CoreTurn, OpenClawConfig, OpenClawCore};
+pub use crate::curtain::{CurtainFastPath, CurtainOutcome};
 pub use crate::hermes::{HermesConfig, HermesCore};
 pub use crate::home::{HomeCommands, HomeFastPath, HomeOutcome, HomePlan, McpHome};
 pub use crate::nas::{

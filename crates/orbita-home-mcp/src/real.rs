@@ -143,6 +143,18 @@ impl RealHome {
             );
         }
 
+        if !capability.ack {
+            // Slow actuators (curtains) report the final position later.
+            // The command is accepted once published; do not hold the voice
+            // turn for the movement or report a false failure on timeout.
+            return self.result(
+                CommandStatus::Executed,
+                params,
+                self.state_snapshot(&params.device_id),
+                None,
+            );
+        }
+
         if self.confirmed(&params.device_id, &params.capability, capability, &action) {
             return self.result(
                 CommandStatus::Executed,
@@ -445,6 +457,9 @@ fn device_from_view(home: &Home, view: DeviceView) -> Device {
         id: view.id,
         room: view.room.unwrap_or_default(),
         kind: view.kind,
+        aliases: config
+            .map(|device| device.aliases.clone())
+            .unwrap_or_default(),
         state: Value::Object(state),
         updated_ms,
         stale: view.stale,
@@ -678,6 +693,7 @@ mod tests {
                     payload_on: None,
                     payload_off: None,
                     stale_after_ms: None,
+                    ack: true,
                     feedback: None,
                 }],
             }],

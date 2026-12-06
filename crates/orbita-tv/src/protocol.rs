@@ -24,9 +24,10 @@ use tokio::{
 use tokio_rustls::TlsConnector;
 
 use crate::proto::{
-    DIRECTION_SHORT, KEYCODE_POWER, KEYCODE_VOLUME_DOWN, KEYCODE_VOLUME_UP, REQUESTED_FEATURES,
-    RemoteAppLinkLaunchRequest, RemoteConfigure, RemoteDeviceInfo, RemoteKeyInject, RemoteMessage,
-    RemotePingResponse, RemoteSetActive, RemoteSetVolumeLevel,
+    DIRECTION_SHORT, KEYCODE_POWER, KEYCODE_SLEEP, KEYCODE_VOLUME_DOWN, KEYCODE_VOLUME_UP,
+    KEYCODE_WAKEUP, REQUESTED_FEATURES, RemoteAppLinkLaunchRequest, RemoteConfigure,
+    RemoteDeviceInfo, RemoteKeyInject, RemoteMessage, RemotePingResponse, RemoteSetActive,
+    RemoteSetVolumeLevel,
 };
 
 pub struct TvLink {
@@ -301,44 +302,58 @@ impl TvLink {
         {
             return Ok(self.state());
         }
+        self.send_power_key(KEYCODE_POWER).await?;
+        if let Some(state) = self.wait_for_power(on, Duration::from_secs(6)).await? {
+            return Ok(state);
+        }
+        // Some TVs ignore KEYCODE_POWER over Remote v2 while volume still
+        // works (TCL). SLEEP/WAKEUP are the explicit standby keys.
+        let fallback = if on { KEYCODE_WAKEUP } else { KEYCODE_SLEEP };
+        tracing::info!(
+            key = fallback,
+            "TV ignored KEYCODE_POWER; trying the explicit power key"
+        );
+        self.send_power_key(fallback).await?;
+        if let Some(state) = self.wait_for_power(on, Duration::from_secs(6)).await? {
+            return Ok(state);
+        }
+        Ok(self.state())
+    }
+
+    async fn send_power_key(&mut self, key_code: i32) -> Result<(), String> {
         self.send(&RemoteMessage {
             remote_key_inject: Some(RemoteKeyInject {
-                key_code: KEYCODE_POWER,
+                key_code,
                 direction: DIRECTION_SHORT,
             }),
             ..Default::default()
         })
-        .await?;
-        // TCL needs several seconds to report the standby transition; a short
-        // 4 s window used to report a false failure after the screen was off.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        .await
+    }
+
+    async fn wait_for_power(
+        &mut self,
+        on: bool,
+        wait: Duration,
+    ) -> Result<Option<TvState>, String> {
+        let deadline = tokio::time::Instant::now() + wait;
         loop {
             match tokio::time::timeout_at(deadline, self.read_message()).await {
                 Ok(Ok(message)) => {
                     self.apply(message);
                     if self.state.is_on == Some(on) {
-                        return Ok(self.state());
+                        return Ok(Some(self.state()));
                     }
                 }
                 Ok(Err(error)) => {
                     if !on {
                         // Going to standby closes the remote connection.
                         self.state.is_on = Some(false);
-                        return Ok(self.state());
+                        return Ok(Some(self.state()));
                     }
                     return Err(error);
                 }
-                Err(_) => {
-                    return self
-                        .state
-                        .is_on
-                        .map(|current| {
-                            let mut state = self.state();
-                            state.is_on = Some(current);
-                            state
-                        })
-                        .ok_or_else(|| "телевизор не подтвердил состояние питания".to_owned());
-                }
+                Err(_) => return Ok(None),
             }
         }
     }

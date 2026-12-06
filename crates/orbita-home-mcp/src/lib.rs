@@ -51,6 +51,9 @@ pub struct Device {
     pub id: String,
     pub room: String,
     pub kind: String,
+    /// Configured voice/panel aliases; empty is omitted from JSON.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
     /// Capability name to its last reported value, typed by capability kind.
     pub state: Value,
     pub updated_ms: u64,

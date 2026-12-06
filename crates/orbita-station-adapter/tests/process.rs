@@ -14,8 +14,8 @@ use axum::{Json, Router, http::HeaderMap, routing::post};
 use futures_util::{SinkExt, StreamExt};
 use orbita_contracts::{DeviceAction, InboundEvent};
 use orbita_station_adapter::{
-    AppState, Core, CoreTurn, HomeFastPath, Identity, McpHome, NasBackend, NasConfig,
-    NasConfirmations, NasController, OpenClawConfig, OpenClawCore, build_router,
+    AppState, Core, CoreTurn, CurtainFastPath, HomeFastPath, Identity, McpHome, NasBackend,
+    NasConfig, NasConfirmations, NasController, OpenClawConfig, OpenClawCore, build_router,
     home::{HomeCommandResult, HomeCommands, HomeDevice},
     schedule::{Commitment, Delivery, Notifier, Scheduler},
     server::{EMPTY_REPLY, FALLBACK_REPLY},
@@ -112,8 +112,20 @@ fn light(id: &str, room: &str) -> HomeDevice {
         id: id.into(),
         room: room.into(),
         kind: "light".into(),
+        aliases: Vec::new(),
         state: json!({"on_off": false}),
         writable: vec!["on_off".into()],
+    }
+}
+
+fn curtain(id: &str, room: &str, alias: &str) -> HomeDevice {
+    HomeDevice {
+        id: id.into(),
+        room: room.into(),
+        kind: "curtain".into(),
+        aliases: vec![alias.into()],
+        state: json!({"position": 50}),
+        writable: vec!["position".into(), "stop".into()],
     }
 }
 
@@ -215,7 +227,14 @@ async fn intents_run_locally_without_the_core() {
 
 async fn serve_home(core: Arc<FakeCore>, home: Arc<FakeHome>) -> String {
     let mut state = AppState::new(core, identity(), "fake");
-    state.home = Some(Arc::new(HomeFastPath::new(home, Duration::from_secs(60))));
+    state.home = Some(Arc::new(HomeFastPath::new(
+        home.clone(),
+        Duration::from_secs(60),
+    )));
+    state.curtains = Some(Arc::new(CurtainFastPath::new(
+        home,
+        Duration::from_secs(60),
+    )));
     let addr = serve_state(state).await;
     format!("ws://{addr}/process")
 }
@@ -242,6 +261,31 @@ async fn home_intent_runs_through_home_mcp_without_the_core() {
     assert_eq!(calls[0].1, "on_off");
     assert_eq!(calls[0].2, json!(true));
     assert!(!calls[0].3.is_empty(), "request_id is the idempotency key");
+}
+
+#[tokio::test]
+async fn curtain_intent_opens_both_hall_motors_without_the_core() {
+    let core = Arc::new(FakeCore::default());
+    let home = Arc::new(FakeHome {
+        devices: vec![
+            curtain("dooya_0x0401", "зал", "левая штора в зале"),
+            curtain("dooya_0x0402", "зал", "правая штора в зале"),
+        ],
+        calls: Mutex::new(Vec::new()),
+    });
+    let url = serve_home(core.clone(), home.clone()).await;
+
+    let reply = process(&url, None, "открой шторы в зале").await;
+    assert_eq!(reply["text"], "Открываю шторы.");
+    assert!(
+        core.events.lock().unwrap().is_empty(),
+        "core must not be called"
+    );
+    let calls = home.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| call.1 == "position"));
+    assert!(calls.iter().all(|call| call.2 == json!(100)));
+    assert_ne!(calls[0].3, calls[1].3, "request ids must be per motor");
 }
 
 /// The whole fast path against the real home-MCP over streamable HTTP: intent

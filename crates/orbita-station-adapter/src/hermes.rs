@@ -45,7 +45,10 @@ impl HermesCore {
         let url = format!("{}/turn", self.config.base_url.trim_end_matches('/'));
         let text = if event.input_kind == InputKind::Voice {
             format!(
-                "Отвечай по-русски. {}",
+                "Отвечай по-русски. Никогда не говори, что включила, выключила \
+                 или иначе выполнила действие с устройством, если это не сделал \
+                 инструмент; если нужного инструмента нет, честно скажи, что не \
+                 можешь. {}",
                 voice_user_message(&event.text, Utc::now())
             )
         } else {

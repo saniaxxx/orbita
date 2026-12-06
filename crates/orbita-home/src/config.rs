@@ -157,6 +157,7 @@ mod tests {
                     payload_on: None,
                     payload_off: None,
                     stale_after_ms: None,
+                    ack: true,
                     feedback: None,
                 }],
             }],
