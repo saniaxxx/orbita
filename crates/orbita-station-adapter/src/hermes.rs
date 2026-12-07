@@ -21,6 +21,9 @@ pub struct HermesConfig {
     /// Voice bridge base, e.g. `http://192.168.250.106:8082`.
     pub base_url: String,
     pub timeout: Duration,
+    /// Send the utterance as-is: the OpenAI-style prefix and clock are added
+    /// by the custom core, not by this adapter.
+    pub raw_text: bool,
 }
 
 pub struct HermesCore {
@@ -43,7 +46,9 @@ impl HermesCore {
         first: Option<&mpsc::UnboundedSender<String>>,
     ) -> Result<CoreTurn> {
         let url = format!("{}/turn", self.config.base_url.trim_end_matches('/'));
-        let text = if event.input_kind == InputKind::Voice {
+        let text = if self.config.raw_text {
+            event.text.clone()
+        } else if event.input_kind == InputKind::Voice {
             format!(
                 "Отвечай по-русски. Никогда не говори, что включила, выключила \
                  или иначе выполнила действие с устройством, если это не сделал \

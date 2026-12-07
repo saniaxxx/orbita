@@ -56,6 +56,7 @@ async fn main() -> Result<()> {
     let core = HermesCore::new(HermesConfig {
         base_url: hermes_url.clone(),
         timeout: Duration::from_secs(timeout),
+        raw_text: orbita_core::env_bool("HERMES_RAW_TEXT", false).map_err(anyhow::Error::msg)?,
     })?;
     let mut state = AppState::new(Arc::new(core), identity, format!("hermes {hermes_url}"));
 
