@@ -35,9 +35,12 @@ decode ~24 tok/s; `кто ты?` — 64 токена, ответ 25–32 ток�
 `enable_thinking=false` передаётся через `chat_template_kwargs`; без него
 Qwen тратил весь `max_tokens` на рассуждения. Strata CT112: SQ-10 собран
 под sm_61 (CUDA 12.9, selfcheck PASS), `--bench --prompt-len 64` даёт
-prefill 35,8 tok/s и decode 6,5 tok/s; `--serve` — это stdio-протокол
-`GEN/BGEN`, не HTTP, поэтому для агента нужен либо Strata host с OpenAI API,
-либо Rust-клиент этого протокола.
+prefill 35,8 tok/s и decode 6,5 tok/s. Host `strata-control` 0.1.76 поднял
+OpenAI API на `127.0.0.1:8091` (модель
+`inkling-2-mini-custom-inkling-sq10`): агент показал **66 prompt-токенов**
+(49 системных), TTFT **2,56 с холодный / 0,25 с тёплый** (conversation cache
+работает), decode **4,23 tok/s**. Ответ связный, но для голоса медленно;
+`--serve` самого движка — stdio `GEN/BGEN`, host добавляет HTTP.
 
 ## 2. Голосовой путь
 
