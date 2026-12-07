@@ -16,10 +16,17 @@ PVE `192.168.250.10` (PVE 9.1.2, i3-7350K, 15 GiB), GPU Tesla P4 8 ГБ,
 | 110 | `orbita-hermes` | `.106` | Hermes gateway + `orbita-hermes-bridge` :8082 |
 
 Станция — `192.168.250.112`; Wiren Board — `.110`; TCL — `.109`;
-Sber — `.111`. CT112 `orbita-strata` удалён. CT114 `orbita-inkling13`
-(`.114`, Debian 13, P4 passthrough) — выключенный стенд Inkling; модель
-MAPLE и llama.cpp b13032 лежат в `/root/models` и `/opt/llama`, P4
-возвращён `llama-hermes.service` (см. §8).
+Sber — `.111`. CT112 `orbita-strata` удалён; CT114 Inkling удалён.
+
+LLM `llama-hermes` доступна **07:00–22:00 Europe/Moscow**: systemd-таймеры
+CT106 останавливают и запускают сервис, на старте `llama-hermes-warmup`
+греет llama и полный ход Hermes. CT106 при этом не останавливается; вне
+окна P4 уходит в P8 (~7,5 Вт) примерно через 45 с, экономия ~17 Вт × 9 ч
+(см. `deploy/systemd/llama-schedule/README.md`). `llama-hermes.service`
+disabled на boot — запуском управляет `llama-hermes-boot.service` по окну.
+Если CT106 перезапускали, у CT110 может остаться stale ARP на `.102`
+(симптом: Hermes-ход висит ~700 с). Лечится
+`pct exec 110 -- ip neigh del 192.168.250.102 dev eth0`.
 
 ## 2. Голосовой путь
 

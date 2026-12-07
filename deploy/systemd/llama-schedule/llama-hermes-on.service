@@ -1,0 +1,11 @@
+[Unit]
+Description=Start llama-hermes and warm the LLM path
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/llama-hermes-warmup start
+TimeoutStartSec=480
+StandardOutput=journal
+StandardError=journal

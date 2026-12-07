@@ -1,0 +1,13 @@
+[Unit]
+Description=Start llama-hermes on boot only inside the availability window
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/llama-hermes-warmup boot
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
