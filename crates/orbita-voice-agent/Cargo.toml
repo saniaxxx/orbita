@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+axum.workspace = true
 futures-util.workspace = true
 orbita-core = { path = "../orbita-core" }
 reqwest.workspace = true

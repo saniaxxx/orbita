@@ -2062,6 +2062,7 @@ name = "orbita-voice-agent"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "axum",
  "futures-util",
  "orbita-core",
  "reqwest 0.12.28",

@@ -39,8 +39,7 @@ prefill 35,8 tok/s и decode 6,5 tok/s. Host `strata-control` 0.1.76 подня�
 OpenAI API на `127.0.0.1:8091` (модель
 `inkling-2-mini-custom-inkling-sq10`): агент показал **66 prompt-токенов**
 (49 системных), TTFT **2,56 с холодный / 0,25 с тёплый** (conversation cache
-работает), decode **4,1–4,2 tok/s** (1 слот, контекст 2k; 512 токенов CLI не принимает). Ответ связный, но для голоса медленно;
-`--serve` самого движка — stdio `GEN/BGEN`, host добавляет HTTP.
+работает), decode **4,1–4,2 tok/s** (1 слот, контекст 2k; 512 токенов CLI не принимает). После 10 ГБ RAM и профиля без `--ssd-experts` (`--ram-experts-gb 5.50`) decode вырос до **7,5 tok/s**, TTFT 1,14 с / 0,14 с, ответы связные. `--serve` самого движка — stdio `GEN/BGEN`, host добавляет HTTP. Для голосового теста `orbita-voice-agent serve` поднят на CT112 `:8083`, адаптер временно переключён на него (`zz-strata-test.conf`).
 
 ## 2. Голосовой путь
 

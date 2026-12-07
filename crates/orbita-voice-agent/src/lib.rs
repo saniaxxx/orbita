@@ -8,7 +8,9 @@
 pub mod config;
 pub mod llm;
 pub mod prompt;
+pub mod serve;
 
 pub use config::Config;
 pub use llm::{Measurement, measure_once};
 pub use prompt::SYSTEM_PROMPT;
+pub use serve::run as serve;

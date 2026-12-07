@@ -7,6 +7,7 @@ async fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     match arguments.first().map(String::as_str) {
         Some("measure") => measure(&arguments[1..]).await,
+        Some("serve") => serve(&arguments[1..]).await,
         _ => {
             eprintln!("usage: orbita-voice-agent measure --text TEXT [--repeat N] [--no-system]");
             std::process::exit(2);
@@ -80,4 +81,47 @@ async fn measure(arguments: &[String]) -> Result<()> {
         );
     }
     Ok(())
+}
+
+async fn serve(arguments: &[String]) -> Result<()> {
+    let mut config = Config::from_env()?;
+    let mut host = "127.0.0.1".to_owned();
+    let mut port = 8083u16;
+    let mut index = 0;
+    while index < arguments.len() {
+        match arguments[index].as_str() {
+            "--host" => {
+                index += 1;
+                host = arguments
+                    .get(index)
+                    .context("--host needs a value")?
+                    .clone();
+            }
+            "--port" => {
+                index += 1;
+                port = arguments
+                    .get(index)
+                    .context("--port needs a value")?
+                    .parse()
+                    .context("--port must be a number")?;
+            }
+            "--model" => {
+                index += 1;
+                config.model = arguments
+                    .get(index)
+                    .context("--model needs a value")?
+                    .clone();
+            }
+            "--base-url" => {
+                index += 1;
+                config.base_url = arguments
+                    .get(index)
+                    .context("--base-url needs a value")?
+                    .clone();
+            }
+            other => bail!("unknown argument: {other}"),
+        }
+        index += 1;
+    }
+    orbita_voice_agent::serve(config, &host, port).await
 }

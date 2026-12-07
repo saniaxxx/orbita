@@ -1,0 +1,18 @@
+[Unit]
+Description=Orbita voice agent (short prompt, OpenAI-compatible backend)
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=LLM_BASE_URL=http://127.0.0.1:8091/v1
+Environment=LLM_MODEL=inkling-2-mini-custom-inkling-sq10
+Environment=AGENT_MAX_TOKENS=64
+Environment=AGENT_TEMPERATURE=0.6
+Environment=AGENT_ENABLE_THINKING=false
+ExecStart=/usr/local/bin/orbita-voice-agent serve --host 0.0.0.0 --port 8083
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target
