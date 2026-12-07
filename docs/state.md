@@ -39,7 +39,7 @@ prefill 35,8 tok/s и decode 6,5 tok/s. Host `strata-control` 0.1.76 подня�
 OpenAI API на `127.0.0.1:8091` (модель
 `inkling-2-mini-custom-inkling-sq10`): агент показал **66 prompt-токенов**
 (49 системных), TTFT **2,56 с холодный / 0,25 с тёплый** (conversation cache
-работает), decode **4,23 tok/s**. Ответ связный, но для голоса медленно;
+работает), decode **4,1–4,2 tok/s** (1 слот, контекст 2k; 512 токенов CLI не принимает). Ответ связный, но для голоса медленно;
 `--serve` самого движка — stdio `GEN/BGEN`, host добавляет HTTP.
 
 ## 2. Голосовой путь
