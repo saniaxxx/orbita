@@ -210,14 +210,14 @@ mod tests {
             parse("напомни через одну минуту проверить чай", now())
                 .unwrap()
                 .reply,
-            "Напомню через 1 минуту. проверить чай."
+            "Напомню через одну минуту. проверить чай."
         );
     }
 
     #[test]
     fn parses_hours_and_plural() {
         let reminder = parse("напомни через 1 час позвонить", now()).unwrap();
-        assert_eq!(reminder.reply, "Напомню через 1 час. позвонить.");
+        assert_eq!(reminder.reply, "Напомню через один час. позвонить.");
         assert_eq!(reminder.due_at, now() + Duration::hours(1));
     }
 

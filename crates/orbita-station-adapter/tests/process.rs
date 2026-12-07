@@ -294,7 +294,7 @@ async fn intents_run_locally_without_the_core() {
     assert_eq!(quiet["directives"][0]["arguments"], json!({"volume": 1}));
 
     let timer = process(&url, Some(prepare()), "поставь таймер на две минуты").await;
-    assert_eq!(timer["text"], "Таймер на 2 минуты.");
+    assert_eq!(timer["text"], "Таймер на две минуты.");
     assert_eq!(
         timer["directives"][0]["arguments"],
         json!({"durationSeconds": 120})
@@ -589,7 +589,7 @@ async fn reminders_and_timers_go_to_the_core_scheduler() {
     let url = format!("ws://{}/process", serve_state(state).await);
 
     let timer = process(&url, Some(prepare()), "поставь таймер на две минуты").await;
-    assert_eq!(timer["text"], "Таймер на 2 минуты.");
+    assert_eq!(timer["text"], "Таймер на две минуты.");
     assert!(
         directive_names(&timer).is_empty(),
         "no native station timer"
@@ -622,7 +622,7 @@ async fn reminders_and_timers_go_to_the_core_scheduler() {
 
     let jobs = scheduler.jobs.lock().unwrap();
     assert_eq!(jobs.len(), 3);
-    assert_eq!(jobs[0].text, "Таймер на 2 минуты истёк.");
+    assert_eq!(jobs[0].text, "Таймер на две минуты истёк.");
     assert_eq!(jobs[1].text, "Напоминание: выключить духовку");
     assert_eq!(jobs[2].text, "Напоминание: купить хлеб");
     for job in jobs.iter() {

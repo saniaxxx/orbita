@@ -378,8 +378,8 @@ impl Connection {
                     &reference_message_id,
                 );
             }
-            Some(_) => {
-                tracing::debug!("ignoring unsupported uniproxy event");
+            Some(other) => {
+                tracing::debug!(event = ?other, "ignoring unsupported uniproxy event");
             }
             None => {}
         }
@@ -823,7 +823,11 @@ async fn handle_socket(
                     Some(Ok(Message::Binary(bytes))) => connection.handle_binary(&bytes),
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Ok(Message::Text(text))) => {
-                        tracing::trace!(bytes = text.len(), "ignoring uniproxy text frame");
+                        tracing::debug!(
+                            bytes = text.len(),
+                            text = %text.chars().take(300).collect::<String>(),
+                            "uniproxy text frame"
+                        );
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                     Some(Err(error)) => {

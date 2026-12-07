@@ -13,32 +13,58 @@ pub fn plural<'a>(n: i64, one: &'a str, few: &'a str, many: &'a str) -> &'a str 
     }
 }
 
-/// `на 2 минуты`, `на 1 час`, `на 30 секунд`.
+/// espeak reads bare digits as masculine («один минуту»), so spell out 1/2
+/// with the right gender before they reach TTS.
+fn numeral(amount: i64, feminine: bool) -> String {
+    match (amount, feminine) {
+        (1, true) => "одну".to_owned(),
+        (1, false) => "один".to_owned(),
+        (2, true) => "две".to_owned(),
+        (2, false) => "два".to_owned(),
+        _ => amount.to_string(),
+    }
+}
+
+/// `на две минуты`, `на один час`, `на 30 секунд`.
 pub fn duration_phrase(seconds: u64) -> String {
     if seconds.is_multiple_of(3600) {
         let hours = (seconds / 3600) as i64;
-        format!("на {hours} {}", plural(hours, "час", "часа", "часов"))
+        format!(
+            "на {} {}",
+            numeral(hours, false),
+            plural(hours, "час", "часа", "часов")
+        )
     } else if seconds.is_multiple_of(60) {
         let minutes = (seconds / 60) as i64;
         format!(
-            "на {minutes} {}",
+            "на {} {}",
+            numeral(minutes, true),
             plural(minutes, "минуту", "минуты", "минут")
         )
     } else {
         let seconds = seconds as i64;
         format!(
-            "на {seconds} {}",
+            "на {} {}",
+            numeral(seconds, true),
             plural(seconds, "секунду", "секунды", "секунд")
         )
     }
 }
 
-/// `1 минуту` / `2 часа` for a reminder amount and its unit word.
+/// `одну минуту` / `два часа` for a reminder amount and its unit word.
 pub fn amount_phrase(amount: i64, unit: &str) -> String {
     if unit.starts_with("час") {
-        format!("{amount} {}", plural(amount, "час", "часа", "часов"))
+        format!(
+            "{} {}",
+            numeral(amount, false),
+            plural(amount, "час", "часа", "часов")
+        )
     } else {
-        format!("{amount} {}", plural(amount, "минуту", "минуты", "минут"))
+        format!(
+            "{} {}",
+            numeral(amount, true),
+            plural(amount, "минуту", "минуты", "минут")
+        )
     }
 }
 
@@ -56,11 +82,12 @@ mod tests {
 
     #[test]
     fn speaks_durations() {
-        assert_eq!(duration_phrase(120), "на 2 минуты");
-        assert_eq!(duration_phrase(60), "на 1 минуту");
-        assert_eq!(duration_phrase(3600), "на 1 час");
+        assert_eq!(duration_phrase(120), "на две минуты");
+        assert_eq!(duration_phrase(60), "на одну минуту");
+        assert_eq!(duration_phrase(3600), "на один час");
         assert_eq!(duration_phrase(30), "на 30 секунд");
         assert_eq!(amount_phrase(25, "минут"), "25 минут");
-        assert_eq!(amount_phrase(2, "часа"), "2 часа");
+        assert_eq!(amount_phrase(2, "часа"), "два часа");
+        assert_eq!(amount_phrase(1, "минуту"), "одну минуту");
     }
 }
