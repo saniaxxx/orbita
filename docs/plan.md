@@ -70,15 +70,15 @@ checksum и деплой. Не реже раза в 1–2 недели посл�
 
 - Telegram/mobile/web как адаптеры Hermes; Wyoming-спутник.
 - CI: fmt/clippy/test, контрактные тесты адаптер↔мост.
-- Привести `deploy/` к `docs/state.md`; legacy-крейты — в отдельный workspace.
+- Привести `deploy/` к `docs/state.md`; legacy-крейты удалены.
 - Health с проверкой зависимостей; логи без приватного текста.
 
 **Gate:** второй канал не ломает голос; деплой воспроизводим из репозитория.
 
 ### Фаза 4. Legacy cleanup
 
-- Удалить/архивировать `orbita-agent`, `orbita-processor`, `orbita-tts`,
-  `orbita-glagol` после подтверждения, что Hermes покрывает их сценарии.
+- [x] Удалены `orbita-agent`, `orbita-processor`, `orbita-tts`,
+  `orbita-glagol`, `orbita-cli` и их deploy-файлы (07.12.2026).
 
 ## Rollback
 

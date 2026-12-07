@@ -60,7 +60,7 @@ Sber — `.111`.
 | `orbita-mcp-search` / `orbita-ddg-search` | MCP-поиск и DDG upstream |
 | `orbita-dashboard` | веб-панель пайплайна |
 | `orbita-station-sim` | симулятор станции |
-| `orbita-agent`, `orbita-processor`, `orbita-tts`, `orbita-glagol` | legacy, не в проде |
+| `orbita-voice-agent` | минимальный Rust-агент с коротким промптом (замеры) |
 
 ## Сборка и проверки
 

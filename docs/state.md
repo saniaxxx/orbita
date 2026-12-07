@@ -28,6 +28,17 @@ disabled на boot — запуском управляет `llama-hermes-boot.se
 (симптом: Hermes-ход висит ~700 с). Лечится
 `pct exec 110 -- ip neigh del 192.168.250.102 dev eth0`.
 
+Крейт `orbita-voice-agent` (07.12) — минимальный Rust-агент, пока только
+`measure`: короткий системный промпт (49 токенов), OpenAI-совместимый
+backend, Qwen3.5-9B. Замер: `привет` — 62 prompt-токена, TTFT 111–214 мс,
+decode ~24 tok/s; `кто ты?` — 64 токена, ответ 25–32 токена за 1,3–1,4 с.
+`enable_thinking=false` передаётся через `chat_template_kwargs`; без него
+Qwen тратил весь `max_tokens` на рассуждения. Strata CT112: SQ-10 собран
+под sm_61 (CUDA 12.9, selfcheck PASS), `--bench --prompt-len 64` даёт
+prefill 35,8 tok/s и decode 6,5 tok/s; `--serve` — это stdio-протокол
+`GEN/BGEN`, не HTTP, поэтому для агента нужен либо Strata host с OpenAI API,
+либо Rust-клиент этого протокола.
+
 ## 2. Голосовой путь
 
 ```text
@@ -240,8 +251,9 @@ Tokio-таймеры, восстановление после рестарта, 
   работает. Для голоса не годится; `lokal`-рантайм требует Ampere+.
 - TCL после пересоздания CT111 требует сохранить
   `/etc/orbita/tv/tcl_gostinaya/` (cert/key), иначе pairing заново.
-- Старый `orbita-agent`/`orbita-processor`/`orbita-tts`/`orbita-glagol` —
-  legacy, не в проде; cleanup отложен.
+- Legacy-крейты `orbita-agent`, `orbita-processor`, `orbita-tts`,
+  `orbita-glagol`, `orbita-cli` удалены 07.12.2026 вместе с их unit-файлами;
+  в workspace остался новый `orbita-voice-agent` (пока только `measure`).
 - Полный workspace `cargo test` требует ONNX Runtime/модели; локально
   проверяются затронутые пакеты.
 - Telegram/mobile/web и Wyoming пока не подключены; аналитика дома —
