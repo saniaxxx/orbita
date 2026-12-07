@@ -1,6 +1,6 @@
-//! Native Hermes voice bridge client.
+//! Voice agent client.
 //!
-//! The bridge owns the long-lived Hermes gateway connection and exposes one
+//! The bridge owns the long-lived agent gateway connection and exposes one
 //! streamed `POST /turn` per station turn. The adapter keeps the station
 //! protocol and sentence split here; no OpenAI-compatible endpoint is used.
 
@@ -17,7 +17,7 @@ use crate::core::{Core, CoreTurn, FIRST_PART_MIN_CHARS, voice_user_message};
 use crate::speech::FirstSentence;
 
 #[derive(Debug, Clone)]
-pub struct HermesConfig {
+pub struct AgentConfig {
     /// Voice bridge base, e.g. `http://192.168.250.106:8082`.
     pub base_url: String,
     pub timeout: Duration,
@@ -26,17 +26,17 @@ pub struct HermesConfig {
     pub raw_text: bool,
 }
 
-pub struct HermesCore {
-    config: HermesConfig,
+pub struct AgentCore {
+    config: AgentConfig,
     http: reqwest::Client,
 }
 
-impl HermesCore {
-    pub fn new(config: HermesConfig) -> Result<Self> {
+impl AgentCore {
+    pub fn new(config: AgentConfig) -> Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(config.timeout)
             .build()
-            .context("building the Hermes bridge HTTP client")?;
+            .context("building the voice agent HTTP client")?;
         Ok(Self { config, http })
     }
 
@@ -69,7 +69,7 @@ impl HermesCore {
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
-            bail!("Hermes bridge returned {status}: {}", truncate(&body, 300));
+            bail!("voice agent returned {status}: {}", truncate(&body, 300));
         }
 
         let mut splitter = FirstSentence::new(FIRST_PART_MIN_CHARS);
@@ -79,7 +79,7 @@ impl HermesCore {
         while let Some(chunk) = response
             .chunk()
             .await
-            .context("reading the Hermes bridge stream")?
+            .context("reading the voice agent stream")?
         {
             pending.extend_from_slice(&chunk);
             while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
@@ -120,13 +120,13 @@ impl HermesCore {
                         let error = event
                             .get("error")
                             .and_then(Value::as_str)
-                            .unwrap_or("Hermes bridge error");
+                            .unwrap_or("voice agent error");
                         bail!("{}", truncate(error, 500));
                     }
                     Some("timing") => {
                         tracing::debug!(
                             seconds = event.get("seconds").and_then(|value| value.as_f64()),
-                            "Hermes bridge turn timing"
+                            "voice agent turn timing"
                         );
                     }
                     other => tracing::debug!(?other, "ignoring bridge event"),
@@ -136,7 +136,7 @@ impl HermesCore {
 
         let text = final_text.unwrap_or(spoken);
         if text.trim().is_empty() {
-            bail!("Hermes bridge returned an empty reply");
+            bail!("voice agent returned an empty reply");
         }
         Ok(CoreTurn {
             text: text.trim().to_owned(),
@@ -146,7 +146,7 @@ impl HermesCore {
 }
 
 #[async_trait]
-impl Core for HermesCore {
+impl Core for AgentCore {
     async fn turn(&self, event: &InboundEvent) -> Result<CoreTurn> {
         self.run(event, None).await
     }

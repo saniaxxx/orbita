@@ -1,7 +1,7 @@
 //! Fast path for current-information questions that need web search.
 //!
 //! Only explicit, time-sensitive topics are routed here. The adapter talks to
-//! `orbita-mcp-search` directly; Hermes is not in the loop for these turns.
+//! `orbita-mcp-search` directly; the agent is not in the loop for these turns.
 
 use std::time::Duration;
 

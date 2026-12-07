@@ -1,9 +1,0 @@
-[Unit]
-Description=Stop llama-hermes for the off hours and log idle power
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/sbin/llama-hermes-warmup stop
-TimeoutStartSec=120
-StandardOutput=journal
-StandardError=journal

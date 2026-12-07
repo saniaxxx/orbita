@@ -1,6 +1,6 @@
 //! The agent core as the adapter sees it.
 //!
-//! Hermes is the only core ([`crate::hermes::HermesCore`]). The adapter keeps
+//! The Rust voice agent is the only core ([`crate::agent::AgentCore`]). The adapter keeps
 //! the station protocol, sentence streaming and the deterministic intent
 //! layer; the core receives only turns that the intent model could not route.
 //!

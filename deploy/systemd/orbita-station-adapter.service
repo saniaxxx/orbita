@@ -1,5 +1,5 @@
 [Unit]
-Description=orbita-station-adapter: quasar /process in front of Hermes
+Description=orbita-station-adapter: quasar /process in front of the Rust voice agent
 After=network-online.target
 Wants=network-online.target
 

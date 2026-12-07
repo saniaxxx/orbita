@@ -2,7 +2,7 @@
 //!
 //! These types deliberately contain no Yandex/AAPI/quasar details. A station
 //! adapter is the only place where a `Reply` becomes directives and TtsSpeak
-//! frames. The contract is v0 and may change as Hermes exposes device actions.
+//! frames. The contract is v0 and may change as the agent exposes device actions.
 
 use serde::{Deserialize, Serialize};
 

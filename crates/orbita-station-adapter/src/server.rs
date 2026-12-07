@@ -398,7 +398,7 @@ async fn turn_in_session(
     result
 }
 
-/// A Hermes turn, including the streamed first sentence.
+/// An agent turn, including the streamed first sentence.
 async fn core_turn(
     state: &AppState,
     functions: &StationFunctions,
@@ -818,7 +818,7 @@ async fn home_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Opt
     }
 }
 
-/// Current-information questions through `orbita-mcp-search`, without Hermes.
+/// Current-information questions through `orbita-mcp-search`, without the agent.
 async fn search_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Option<TurnResult> {
     let search = state.search.as_ref()?;
     if !search.looks_like(&event.text) {

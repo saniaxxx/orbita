@@ -1839,25 +1839,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "orbita-hermes-bridge"
-version = "1.0.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "axum",
- "futures-util",
- "orbita-core",
- "regex",
- "reqwest 0.12.28",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "orbita-home"
 version = "1.0.0"
 dependencies = [

@@ -12,7 +12,6 @@ members = [
     "crates/orbita-home-mcp",
     "crates/orbita-intent-model",
     "crates/orbita-voice-agent",
-    "crates/orbita-hermes-bridge",
     "crates/orbita-intents",
     "crates/orbita-mcp-client",
     "crates/orbita-mcp-http",

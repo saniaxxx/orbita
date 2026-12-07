@@ -1,9 +1,9 @@
 //! `orbita-station-adapter`: quasar-compatible `/process` backed by the agent
-//! core (native Hermes bridge).
+//! core (native Rust voice agent).
 //!
 //! Environment:
 //! - `HOST`/`PORT` — listen address (default `127.0.0.1:8081`);
-//! - `HERMES_URL` — Hermes voice bridge base (required, e.g.
+//! - `AGENT_URL` — voice agent base (required, e.g.
 //!   `http://192.168.250.106:8082`);
 //! - `CORE_TIMEOUT_SECS` — per-request timeout (default 45);
 //! - `HOUSEHOLD`, `DEFAULT_DUID`, `DEVICE_ROOMS` (`duid=room,duid=room`);
@@ -25,7 +25,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use anyhow::{Context, Result};
 use orbita_intent_model::IntentModel;
 use orbita_station_adapter::{
-    AppState, CurtainFastPath, HermesConfig, HermesCore, HomeFastPath, Identity, IntentJournal,
+    AgentConfig, AgentCore, AppState, CurtainFastPath, HomeFastPath, Identity, IntentJournal,
     McpHome, McpSearch, McpTv, NasConfig, NasConfirmations, NasController, SearchFastPath,
     TvFastPath, build_router,
     schedule::{NativeScheduler, Notifier, QuasarNotifier, Scheduler, TelegramNotifier},
@@ -49,16 +49,16 @@ async fn main() -> Result<()> {
     };
     let non_empty = |key: &str| std::env::var(key).ok().filter(|value| !value.is_empty());
 
-    // Hermes is the only core. The native scheduler stores commitments itself;
+    // The Rust voice agent is the only core. The native scheduler stores commitments itself;
     // Telegram delivery needs its own bot token, otherwise the reply falls
     // back to the station (`choose_delivery`).
-    let hermes_url = non_empty("HERMES_URL").context("HERMES_URL is required")?;
-    let core = HermesCore::new(HermesConfig {
-        base_url: hermes_url.clone(),
+    let agent_url = non_empty("AGENT_URL").context("AGENT_URL is required")?;
+    let core = AgentCore::new(AgentConfig {
+        base_url: agent_url.clone(),
         timeout: Duration::from_secs(timeout),
-        raw_text: orbita_core::env_bool("HERMES_RAW_TEXT", false).map_err(anyhow::Error::msg)?,
+        raw_text: orbita_core::env_bool("AGENT_RAW_TEXT", false).map_err(anyhow::Error::msg)?,
     })?;
-    let mut state = AppState::new(Arc::new(core), identity, format!("hermes {hermes_url}"));
+    let mut state = AppState::new(Arc::new(core), identity, format!("agent {agent_url}"));
 
     let notifier: Option<Arc<QuasarNotifier>> = non_empty("QUASAR_API_URL")
         .map(|url| QuasarNotifier::new(url).map(Arc::new))

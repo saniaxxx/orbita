@@ -1,6 +1,6 @@
 //! Minimal `/turn` bridge for the station adapter.
 //!
-//! The response shape matches `orbita-hermes-bridge`: NDJSON lines with
+//! The response shape matches the voice-agent bridge: NDJSON lines with
 //! `delta`, `done` and `timing`. The first version returns one delta after the
 //! complete backend answer; sentence streaming can come later.
 
