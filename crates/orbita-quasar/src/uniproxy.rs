@@ -8,8 +8,9 @@
 //! Voice turn:
 //!   `VoiceInput` opens a GigaAM session, audio frames are Opus-decoded to
 //!   PCM16 16 kHz and forwarded; partial/final transcripts become `AsrResult`
-//!   messages. The final text goes through `/process`, and the answer is sent
-//!   as one `AliceResponse` followed by one `TtsSpeak` stream.
+//!   messages. The final text goes through `/process`; streamed parts are
+//!   synthesized and sent as they arrive, with the first part opening the
+//!   `AliceResponse` so playback starts before the answer is complete.
 //!
 //! Text turns and `SynchronizeState`/`LogSpotter`/`RequestStat` keep the
 //! behaviour of the earlier minimal implementation.
@@ -862,22 +863,145 @@ async fn run_turn(
     refs: AnswerRefs,
     context: &DirectiveContext,
 ) {
-    let answer = match processor::ask(
+    // The adapter may stream the answer in parts. Speak each part as it
+    // arrives: the station starts playing the first sentence while the model
+    // is still generating the rest. The early `AliceResponse` carries the
+    // first part as its text; `shouldListen` is only known with the finished
+    // answer, so a streamed reply closes the session.
+    let (parts_tx, mut parts_rx) = mpsc::unbounded_channel::<String>();
+    let mut ask = Box::pin(processor::ask(
         &config.processor_basic_url,
         config.processor_timeout,
         device_id,
         platform,
         &text,
-    )
-    .await
-    {
+        Some(&parts_tx),
+    ));
+    let mut sent_response = false;
+    let mut spoken = String::new();
+    let mut last_stream_id = None;
+
+    let answer = loop {
+        tokio::select! {
+            result = &mut ask => break result,
+            Some(part) = parts_rx.recv() => {
+                let part = part.trim().to_owned();
+                if part.is_empty() {
+                    continue;
+                }
+                if !sent_response {
+                    send_alice_response(
+                        out,
+                        &part,
+                        &[directives::tts_play_placeholder(None)],
+                        false,
+                        &refs,
+                    );
+                    sent_response = true;
+                }
+                if let Some(stream_id) =
+                    speak_part(config, out, next_output_stream_id, &part, &refs).await
+                {
+                    last_stream_id = Some(stream_id);
+                }
+                processor::merge_text(&mut spoken, &part);
+            }
+        }
+    };
+
+    let answer = match answer {
         Ok(answer) => answer,
         Err(error) => {
             tracing::warn!(%error, "processor failed");
+            if let Some(stream_id) = last_stream_id {
+                send_tts_close(out, stream_id);
+            }
             return;
         }
     };
+
+    // Parts that arrived while the final answer was being assembled.
+    while let Ok(part) = parts_rx.try_recv() {
+        let part = part.trim().to_owned();
+        if part.is_empty() {
+            continue;
+        }
+        if !sent_response {
+            send_alice_response(
+                out,
+                &part,
+                &[directives::tts_play_placeholder(None)],
+                false,
+                &refs,
+            );
+            sent_response = true;
+        }
+        if let Some(stream_id) = speak_part(config, out, next_output_stream_id, &part, &refs).await
+        {
+            last_stream_id = Some(stream_id);
+        }
+        processor::merge_text(&mut spoken, &part);
+    }
+
+    if sent_response {
+        // The finished answer carries the full text, directives and
+        // `shouldListen`; the station gets it as a final response after the
+        // parts that were already spoken (the TS quasar sends one response
+        // per partial too). Only the tail is synthesized: the spoken parts
+        // are a prefix of the finished text.
+        let mut directives: Vec<TDirective> = answer
+            .directives
+            .iter()
+            .filter_map(|call| directives::convert(call, context))
+            .collect();
+        directives.push(directives::tts_play_placeholder(None));
+        send_alice_response(out, &answer.text, &directives, answer.should_listen, &refs);
+
+        let remainder = match answer.text.strip_prefix(spoken.as_str()) {
+            Some(remainder) => remainder.trim().to_owned(),
+            None => {
+                tracing::warn!(
+                    spoken = %spoken,
+                    full = %answer.text,
+                    "streamed parts are not a prefix of the finished answer"
+                );
+                answer.text.clone()
+            }
+        };
+        if !remainder.is_empty()
+            && let Some(stream_id) =
+                speak_part(config, out, next_output_stream_id, &remainder, &refs).await
+        {
+            last_stream_id = Some(stream_id);
+        }
+        if let Some(stream_id) = last_stream_id {
+            send_tts_close(out, stream_id);
+        }
+        return;
+    }
+
     deliver_answer(config, out, next_output_stream_id, answer, &refs, context).await;
+}
+
+/// Synthesizes one part and sends it as its own TTS stream.
+async fn speak_part(
+    config: &Config,
+    out: &Outgoing,
+    next_output_stream_id: &Arc<AtomicI64>,
+    part: &str,
+    refs: &AnswerRefs,
+) -> Option<i64> {
+    match synthesize(config, part).await {
+        Ok(audio) => {
+            let stream_id = next_output_stream_id.fetch_add(1, Ordering::Relaxed) + 1;
+            send_tts_speak(out, &audio, stream_id, &refs.reference_message_id);
+            Some(stream_id)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "TTS synthesis failed");
+            None
+        }
+    }
 }
 
 async fn deliver_answer(

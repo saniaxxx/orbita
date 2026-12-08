@@ -714,14 +714,14 @@ async fn should_listen_is_forwarded() {
     send_aapi(&mut socket, voice_input(42, "listen-request")).await;
     send_audio(&mut socket, 42).await;
 
+    // A streamed answer opens with a partial response (`shouldListen` is not
+    // known yet) and closes with the finished one that carries it.
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut alice = None;
     while Instant::now() < deadline {
         match next_received(&mut socket, Duration::from_millis(500)).await {
-            Some(Received::Alice(response)) => {
-                alice = Some(*response);
-                break;
-            }
+            Some(Received::Alice(response)) => alice = Some(*response),
+            Some(Received::Close(_)) => break,
             Some(Received::Other) | None => {}
             Some(_) => {}
         }

@@ -3,13 +3,15 @@
 //! One session per turn: `prepare` advertises [`crate::directives::prepare_functions`],
 //! then `process` carries the recognised text. The adapter may stream its
 //! answer as several `partialResponse` messages; the finished one carries
-//! `shouldListen` and directive calls. The Rust quasar joins the parts into
-//! one answer so the station gets a single `AliceResponse` (D-19/D-25).
+//! `shouldListen` and directive calls. Non-finished parts are forwarded to the
+//! caller as they arrive so it can speak them early; the joined answer is
+//! still returned for the final text (D-19/D-25).
 
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 pub use crate::directives::DirectiveCall;
@@ -25,12 +27,17 @@ pub struct TurnAnswer {
 }
 
 /// Connects to `PROCESSOR_BASIC_URL`, runs one turn and returns the answer.
+///
+/// Non-finished `partialResponse` pieces are also forwarded to `parts` as they
+/// arrive, so the caller can start TTS before the answer is complete. The
+/// finished message carries the cumulative text, so it is not forwarded.
 pub async fn ask(
     base_url: &str,
     timeout: Duration,
     device_id: &str,
     platform: &str,
     text: &str,
+    parts: Option<&mpsc::UnboundedSender<String>>,
 ) -> Result<TurnAnswer, String> {
     let url = processor_ws_url(base_url);
     let (mut socket, _) =
@@ -86,9 +93,17 @@ pub async fn ask(
             continue;
         }
         let data = &value["data"];
+        let finished = data["finished"] == true;
 
         if let Some(piece) = data["text"].as_str() {
+            let before = answer.parts.len();
             merge_piece(&mut answer.text, &mut answer.parts, piece);
+            if !finished
+                && answer.parts.len() > before
+                && let (Some(sink), Some(last)) = (parts, answer.parts.last())
+            {
+                let _ = sink.send(last.clone());
+            }
         }
         if let Some(directives) = data["directives"].as_array() {
             for directive in directives {
@@ -102,7 +117,7 @@ pub async fn ask(
             }
         }
 
-        if data["finished"] == true {
+        if finished {
             answer.should_listen = data["shouldListen"].as_bool().unwrap_or(false);
             if answer.parts.is_empty() && !answer.text.is_empty() {
                 answer.parts.push(answer.text.clone());
