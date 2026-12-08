@@ -531,13 +531,15 @@ async fn replays_the_recorded_voice_fixture() {
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut alice = None;
-    let mut close = None;
+    let mut closes = Vec::new();
     while Instant::now() < deadline {
         match next_received(&mut socket, Duration::from_millis(500)).await {
             Some(Received::Alice(response)) => alice = Some(*response),
             Some(Received::Close(control)) => {
-                close = Some(control);
-                break;
+                closes.push(control.stream_id);
+                if closes.len() == 2 {
+                    break;
+                }
             }
             _ => {}
         }
@@ -551,7 +553,7 @@ async fn replays_the_recorded_voice_fixture() {
             .and_then(|speech| speech.text.as_deref()),
         Some("Готово. Всё сделано.")
     );
-    assert_eq!(close.expect("TTS close").stream_id, 1026);
+    assert_eq!(closes, [1025, 1026]);
     assert_eq!(
         harness.processor.texts.lock().unwrap().as_slice(),
         ["Алиса, привет"]
@@ -579,7 +581,7 @@ async fn voice_turn_end_to_end() {
     let mut alice = None;
     let mut tts_streams = Vec::new();
     let mut audio = Vec::new();
-    let mut close = None;
+    let mut closes = Vec::new();
 
     while Instant::now() < deadline {
         let Some(message) = next_received(&mut socket, Duration::from_millis(500)).await else {
@@ -595,8 +597,10 @@ async fn voice_turn_end_to_end() {
             }
             Received::Audio { stream_id, bytes } => audio.push((stream_id, bytes)),
             Received::Close(control) => {
-                close = Some(control);
-                break;
+                closes.push(control.stream_id);
+                if closes.len() == 2 {
+                    break;
+                }
             }
             _ => {}
         }
@@ -634,9 +638,8 @@ async fn voice_turn_end_to_end() {
     assert_eq!(audio[1].0, 1026);
     assert_eq!(audio[0].1, b"OggS-fake-tts-audio");
     assert_eq!(audio[1].1, b"OggS-fake-tts-audio");
-    // The station stops at the first Close, so only the last stream closes.
-    let close = close.expect("StreamControl close");
-    assert_eq!(close.stream_id, 1026);
+    // Each part is its own stream and closes right after its audio.
+    assert_eq!(closes, [1025, 1026]);
 
     assert!(harness.processor.prepared.load(Ordering::Relaxed));
     assert_eq!(
@@ -718,10 +721,16 @@ async fn should_listen_is_forwarded() {
     // known yet) and closes with the finished one that carries it.
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut alice = None;
+    let mut closes = 0;
     while Instant::now() < deadline {
         match next_received(&mut socket, Duration::from_millis(500)).await {
             Some(Received::Alice(response)) => alice = Some(*response),
-            Some(Received::Close(_)) => break,
+            Some(Received::Close(_)) => {
+                closes += 1;
+                if closes == 2 {
+                    break;
+                }
+            }
             Some(Received::Other) | None => {}
             Some(_) => {}
         }

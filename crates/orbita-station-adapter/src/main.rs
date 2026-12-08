@@ -53,10 +53,16 @@ async fn main() -> Result<()> {
     // Telegram delivery needs its own bot token, otherwise the reply falls
     // back to the station (`choose_delivery`).
     let agent_url = non_empty("AGENT_URL").context("AGENT_URL is required")?;
+    let min_part_chars = non_empty("STREAM_MIN_CHARS")
+        .map(|value| value.parse::<usize>())
+        .transpose()
+        .context("STREAM_MIN_CHARS must be a number")?
+        .unwrap_or(orbita_station_adapter::core::FIRST_PART_MIN_CHARS);
     let core = AgentCore::new(AgentConfig {
         base_url: agent_url.clone(),
         timeout: Duration::from_secs(timeout),
         raw_text: orbita_core::env_bool("AGENT_RAW_TEXT", false).map_err(anyhow::Error::msg)?,
+        min_part_chars,
     })?;
     let mut state = AppState::new(Arc::new(core), identity, format!("agent {agent_url}"));
 

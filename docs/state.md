@@ -34,10 +34,11 @@ PVE `192.168.250.10` (PVE 9.1.2, i3-7350K, 15 GiB), Tesla P4 8 ГБ на хос�
   Замер: decode 7,5 tok/s, TTFT 1,1 с холодный / 0,14 с тёплый.
 - Voice agent: системный промпт 49 токенов, `AGENT_RAW_TEXT=1`, NDJSON
   `/turn`; `delta`-строки идут по мере генерации. `STREAM_REPLIES=true`:
-  адаптер отдаёт первую фразу, не дожидаясь полного ответа, а quasar сразу
-  синтезирует и шлёт её в TTS; финальный `AliceResponse` несёт полный текст,
-  директивы и `shouldListen`. Замер: первый `delta` 1,17 с, полный ответ
-  3,2 с, первая фраза через адаптер — 2,4 с (было 5,7 с до стриминга).
+  адаптер режет ответ по любому знаку препинания, как только в части
+  набралось `STREAM_MIN_CHARS` (25, env); quasar синтезирует и шлёт каждую
+  часть сразу, закрывая её TTS-поток, финальный `AliceResponse` несёт полный
+  текст, директивы и `shouldListen`. Замер: первый кусок 2,57 с (было 7,1 с
+  при резке по точке), полный ответ 7,8 с.
 - Strata host — systemd `strata-host.service`, `enable --now`; после рестарта
   поднимается за ~35 с. API не закрывается: слушает LAN и доступен через NPM.
 
@@ -134,9 +135,16 @@ cargo run -p xtask -- policy
 cargo run -p xtask -- gates
 ```
 
-Тяжёлые сборки и тесты — только на локальной машине (Mac,
-`CARGO_TARGET_DIR=/tmp/orbita-target`). На CT111 (6 ГБ, без swap) полный
-clippy убивается OOM; контейнеры — только для запуска сервисов и деплоя.
+Сборки и тесты — только на локальной машине (Mac,
+`CARGO_TARGET_DIR=/tmp/orbita-target`). На сервере не собираем: CT111 —
+6 ГБ без swap, слабый и греющийся CPU. Linux-бинарники — кросс-сборка
+`cargo zigbuild --release --target x86_64-unknown-linux-gnu`; контейнеры —
+только запуск сервисов и деплой.
+
+```sh
+scripts/build-linux.sh              # quasar, adapter, voice agent -> dist/linux
+scripts/deploy.sh quasar|adapter|agent|all
+```
 
 Быстро:
 

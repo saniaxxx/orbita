@@ -13,8 +13,8 @@ use orbita_contracts::{DeviceAction, InboundEvent, InputKind};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::core::{Core, CoreTurn, FIRST_PART_MIN_CHARS, voice_user_message};
-use crate::speech::FirstSentence;
+use crate::core::{Core, CoreTurn, voice_user_message};
+use crate::speech::Sentences;
 
 #[derive(Debug, Clone)]
 pub struct AgentConfig {
@@ -24,6 +24,9 @@ pub struct AgentConfig {
     /// Send the utterance as-is: the OpenAI-style prefix and clock are added
     /// by the custom core, not by this adapter.
     pub raw_text: bool,
+    /// Shortest part sent to TTS: the reply is cut at the next punctuation
+    /// mark once a part has this many characters (`STREAM_MIN_CHARS`).
+    pub min_part_chars: usize,
 }
 
 pub struct AgentCore {
@@ -72,7 +75,7 @@ impl AgentCore {
             bail!("voice agent returned {status}: {}", truncate(&body, 300));
         }
 
-        let mut splitter = FirstSentence::new(FIRST_PART_MIN_CHARS);
+        let mut splitter = Sentences::new(self.config.min_part_chars);
         let mut pending = Vec::new();
         let mut spoken = String::new();
         let mut final_text = None;
@@ -103,10 +106,10 @@ impl AgentCore {
                             continue;
                         }
                         spoken.push_str(delta);
-                        if let Some(first) = first
-                            && let Some(sentence) = splitter.push(delta)
-                        {
-                            let _ = first.send(sentence);
+                        if let Some(sink) = first {
+                            for sentence in splitter.push(delta) {
+                                let _ = sink.send(sentence);
+                            }
                         }
                     }
                     Some("done") => {

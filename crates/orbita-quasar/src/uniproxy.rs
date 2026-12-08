@@ -866,8 +866,9 @@ async fn run_turn(
     // The adapter may stream the answer in parts. Speak each part as it
     // arrives: the station starts playing the first sentence while the model
     // is still generating the rest. The early `AliceResponse` carries the
-    // first part as its text; `shouldListen` is only known with the finished
-    // answer, so a streamed reply closes the session.
+    // first part as its text; the finished answer follows as the final
+    // response with the full text, directives and `shouldListen`.
+    let started = std::time::Instant::now();
     let (parts_tx, mut parts_rx) = mpsc::unbounded_channel::<String>();
     let mut ask = Box::pin(processor::ask(
         &config.processor_basic_url,
@@ -879,7 +880,6 @@ async fn run_turn(
     ));
     let mut sent_response = false;
     let mut spoken = String::new();
-    let mut last_stream_id = None;
 
     let answer = loop {
         tokio::select! {
@@ -899,11 +899,12 @@ async fn run_turn(
                     );
                     sent_response = true;
                 }
-                if let Some(stream_id) =
-                    speak_part(config, out, next_output_stream_id, &part, &refs).await
-                {
-                    last_stream_id = Some(stream_id);
-                }
+                let _ = speak_part(config, out, next_output_stream_id, &part, &refs).await;
+                tracing::info!(
+                    elapsed_ms = started.elapsed().as_millis(),
+                    chars = part.chars().count(),
+                    "streamed part sent"
+                );
                 processor::merge_text(&mut spoken, &part);
             }
         }
@@ -913,9 +914,6 @@ async fn run_turn(
         Ok(answer) => answer,
         Err(error) => {
             tracing::warn!(%error, "processor failed");
-            if let Some(stream_id) = last_stream_id {
-                send_tts_close(out, stream_id);
-            }
             return;
         }
     };
@@ -936,10 +934,7 @@ async fn run_turn(
             );
             sent_response = true;
         }
-        if let Some(stream_id) = speak_part(config, out, next_output_stream_id, &part, &refs).await
-        {
-            last_stream_id = Some(stream_id);
-        }
+        let _ = speak_part(config, out, next_output_stream_id, &part, &refs).await;
         processor::merge_text(&mut spoken, &part);
     }
 
@@ -968,15 +963,15 @@ async fn run_turn(
                 answer.text.clone()
             }
         };
-        if !remainder.is_empty()
-            && let Some(stream_id) =
-                speak_part(config, out, next_output_stream_id, &remainder, &refs).await
-        {
-            last_stream_id = Some(stream_id);
+        if !remainder.is_empty() {
+            let _ = speak_part(config, out, next_output_stream_id, &remainder, &refs).await;
         }
-        if let Some(stream_id) = last_stream_id {
-            send_tts_close(out, stream_id);
-        }
+        tracing::info!(
+            elapsed_ms = started.elapsed().as_millis(),
+            parts = answer.parts.len(),
+            should_listen = answer.should_listen,
+            "streamed answer finished"
+        );
         return;
     }
 
@@ -995,6 +990,9 @@ async fn speak_part(
         Ok(audio) => {
             let stream_id = next_output_stream_id.fetch_add(1, Ordering::Relaxed) + 1;
             send_tts_speak(out, &audio, stream_id, &refs.reference_message_id);
+            // Each part is a self-contained stream: the station finishes the
+            // first sentence and accepts the next stream that follows.
+            send_tts_close(out, stream_id);
             Some(stream_id)
         }
         Err(error) => {
@@ -1026,30 +1024,19 @@ async fn deliver_answer(
     }
 
     // The adapter streams the first sentence and then the rest. Synthesize
-    // each part as its own TTS stream, but close only the last one: the
-    // station stops playback at the first StreamControl.Close (D-19).
+    // each part as its own TTS stream; each stream is closed right after its
+    // audio so the station moves on to the next part.
     let parts = if answer.parts.is_empty() {
         vec![answer.text]
     } else {
         answer.parts
     };
-    let mut last_stream_id = None;
     for part in parts
         .iter()
         .map(|part| part.trim())
         .filter(|part| !part.is_empty())
     {
-        match synthesize(config, part).await {
-            Ok(audio) => {
-                let stream_id = next_output_stream_id.fetch_add(1, Ordering::Relaxed) + 1;
-                send_tts_speak(out, &audio, stream_id, &refs.reference_message_id);
-                last_stream_id = Some(stream_id);
-            }
-            Err(error) => tracing::warn!(%error, "TTS synthesis failed"),
-        }
-    }
-    if let Some(stream_id) = last_stream_id {
-        send_tts_close(out, stream_id);
+        let _ = speak_part(config, out, next_output_stream_id, part, refs).await;
     }
 }
 

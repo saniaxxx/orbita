@@ -415,9 +415,9 @@ async fn core_turn(
         Ok(turn) => {
             let directives = render(functions, &turn.actions);
             match &first {
-                Some((part, ms)) => {
-                    let rest = speech::remainder(&turn.text, part).unwrap_or_else(|| {
-                        warn!(turn_id = %event.turn_id, "streamed reply does not start with the first part");
+                Some((spoken, ms)) => {
+                    let rest = speech::remainder(&turn.text, spoken).unwrap_or_else(|| {
+                        warn!(turn_id = %event.turn_id, "streamed reply does not start with the spoken parts");
                         ""
                     });
                     TurnResult {
@@ -1118,13 +1118,19 @@ async fn core_streaming(
         tokio::select! {
             outcome = &mut turn => break outcome,
             part = rx.recv(), if open => match part {
-                Some(part) if first.is_none() => {
+                Some(part) => {
                     let ms = started.elapsed().as_millis() as u64;
+                    if first.is_none() {
+                        first = Some((String::new(), ms));
+                    }
+                    if let Some((spoken, _)) = first.as_mut() {
+                        spoken.push_str(&part);
+                    }
                     let text = speech::spoken(&part);
-                    let _ = early.send(text);
-                    first = Some((part, ms));
+                    if !text.is_empty() {
+                        let _ = early.send(text);
+                    }
                 }
-                Some(_) => {}
                 None => open = false,
             },
         }

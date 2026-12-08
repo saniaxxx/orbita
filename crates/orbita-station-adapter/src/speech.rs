@@ -1,65 +1,60 @@
 //! Spoken-reply helpers for streaming (D-19).
 //!
-//! The station hears a reply as TTS streams, one per part. Every new phrase
-//! costs ~0.9 s of synthesis on the stand GPU (Vosk TTS pays per new input
-//! shape), so the reply is split at most once: the first sentence goes out as
-//! soon as the model finishes it, the rest follows as one part and is
-//! synthesised while the first one is playing.
+//! The station hears a reply as TTS streams, one per part. A part goes out at
+//! any punctuation mark once it is long enough to be worth a synthesis (~25
+//! characters), so the first sound does not wait for a whole sentence.
 
-/// Cuts the first sentence off a token stream.
+fn is_terminator(char: char) -> bool {
+    matches!(char, '.' | '!' | '?' | '…' | ',' | ':' | ';' | '—')
+}
+
+/// Cuts the reply at punctuation off a token stream.
+///
+/// Returns the raw slices (with their trailing whitespace), so the caller can
+/// concatenate them back and cut the unspoken tail off the finished text
+/// without guessing where spaces were. A part below `min_chars` waits for the
+/// next punctuation mark; a decimal point does not cut (no whitespace after).
 #[derive(Debug, Clone)]
-pub struct FirstSentence {
+pub struct Sentences {
     buffer: String,
-    emitted: bool,
     min_chars: usize,
 }
 
-impl FirstSentence {
-    /// `min_chars` keeps the first part long enough to cover the synthesis of
-    /// the rest; a shorter sentence waits for the next boundary.
+impl Sentences {
     pub fn new(min_chars: usize) -> Self {
         Self {
             buffer: String::new(),
-            emitted: false,
             min_chars,
         }
     }
 
-    /// Feed a delta; returns the first sentence once it is complete.
-    pub fn push(&mut self, delta: &str) -> Option<String> {
+    /// Feed a delta; returns every part that is complete now.
+    pub fn push(&mut self, delta: &str) -> Vec<String> {
         self.buffer.push_str(delta);
-        if self.emitted {
-            return None;
-        }
-        let mut chars = self.buffer.char_indices().peekable();
-        let mut count = 0;
-        while let Some((index, char)) = chars.next() {
-            count += 1;
-            let Some(&(_, next)) = chars.peek() else {
+        let mut parts = Vec::new();
+        loop {
+            let mut cut = None;
+            let mut count = 0;
+            let mut chars = self.buffer.char_indices().peekable();
+            while let Some((index, char)) = chars.next() {
+                count += 1;
+                let Some(&(_, next)) = chars.peek() else {
+                    break;
+                };
+                if count >= self.min_chars && is_terminator(char) && next.is_whitespace() {
+                    // Keep the whitespace after the terminator: the parts
+                    // concatenate back to the exact prefix of the reply.
+                    cut = Some(index + char.len_utf8() + next.len_utf8());
+                    break;
+                }
+            }
+            let Some(end) = cut else {
                 break;
             };
-            if count >= self.min_chars && is_terminator(char) && next.is_whitespace() {
-                let end = index + char.len_utf8();
-                let head = self.buffer[..end].trim().to_owned();
-                if head.is_empty() {
-                    continue;
-                }
-                self.buffer.replace_range(..end, "");
-                self.emitted = true;
-                return Some(head);
-            }
+            parts.push(self.buffer.drain(..end).collect());
         }
-        None
+        parts
     }
-
-    /// Whether the first sentence has been cut off already.
-    pub fn emitted(&self) -> bool {
-        self.emitted
-    }
-}
-
-fn is_terminator(char: char) -> bool {
-    matches!(char, '.' | '!' | '?' | '…')
 }
 
 /// The reply without the part already spoken. `None` when `full` does not
@@ -91,50 +86,48 @@ pub fn spoken(text: &str) -> String {
 mod tests {
     use super::*;
 
-    fn feed(splitter: &mut FirstSentence, deltas: &[&str]) -> Option<String> {
-        deltas.iter().find_map(|delta| splitter.push(delta))
+    #[test]
+    fn sentences_are_cut_at_each_boundary() {
+        let mut splitter = Sentences::new(10);
+        assert_eq!(
+            splitter.push("Первое предложение. Второе"),
+            ["Первое предложение. "]
+        );
+        assert_eq!(
+            splitter.push(" предложение. Хвост"),
+            ["Второе предложение. "]
+        );
+        assert!(splitter.push(" без точки").is_empty());
     }
 
     #[test]
-    fn first_sentence_is_cut_at_the_first_boundary_long_enough() {
-        let mut splitter = FirstSentence::new(20);
-        let first = feed(
-            &mut splitter,
-            &[
-                "Я",
-                " —",
-                " голосовой",
-                " ассистент",
-                " Орбита",
-                ".",
-                " Я",
-                " умею",
-            ],
+    fn long_clauses_cut_at_a_comma() {
+        let mut splitter = Sentences::new(25);
+        assert_eq!(
+            splitter.push("Кошка и собака отличаются поведением, у кошек больше независимости"),
+            ["Кошка и собака отличаются поведением, "]
         );
-        assert_eq!(first.as_deref(), Some("Я — голосовой ассистент Орбита."));
-        assert!(splitter.emitted());
-        // Later deltas never produce a second cut.
-        assert_eq!(splitter.push(" ещё. Много. "), None);
     }
 
     #[test]
     fn short_sentences_and_decimals_do_not_cut() {
-        let mut splitter = FirstSentence::new(20);
-        assert_eq!(splitter.push("Привет! "), None);
-        assert_eq!(splitter.push("Сейчас +2.5 градуса"), None);
+        let mut splitter = Sentences::new(20);
+        assert!(splitter.push("Привет! ").is_empty());
+        assert!(splitter.push("Сейчас +2.5 градуса").is_empty());
+        // A decimal point does not cut, a comma does.
         assert_eq!(
             splitter.push(", облачно. Ветер"),
-            Some("Привет! Сейчас +2.5 градуса, облачно.".to_owned())
+            ["Привет! Сейчас +2.5 градуса, "]
         );
     }
 
     #[test]
     fn a_boundary_needs_the_following_whitespace() {
-        let mut splitter = FirstSentence::new(5);
+        let mut splitter = Sentences::new(5);
         // The stream may end right after the dot: that is the whole reply,
         // not an early part.
-        assert_eq!(splitter.push("Это весь ответ."), None);
-        assert_eq!(splitter.push(" "), Some("Это весь ответ.".to_owned()));
+        assert!(splitter.push("Это весь ответ.").is_empty());
+        assert_eq!(splitter.push(" "), ["Это весь ответ. "]);
     }
 
     #[test]
