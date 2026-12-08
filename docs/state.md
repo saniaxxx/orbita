@@ -8,7 +8,7 @@ PVE `192.168.250.10` (PVE 9.1.2, i3-7350K, 15 GiB), Tesla P4 8 ГБ на хос�
 
 | CT | Имя | IP | Роль |
 |---|---|---|---|
-| 111 | `orbita-rust` | `.105` | quasar :31120/:31121, ASR :8006, TTS :9172, adapter :8081, home-MCP :8897, TV :8898, search :8899, DDG :8888, dashboard :8901 |
+| 111 | `orbita-rust` | `.105` | quasar :31120/:31121, ASR :8006, TTS :9172, adapter :8081, home-MCP :8897, TV :8898, search :8899, DDG :8888 |
 | 112 | `orbita-strata` | `.108` | Strata host :8091, Inkling-2-Mini SQ-10, `orbita-voice-agent` :8083, P4 |
 | 103 | `nginxproxymanager` | `.149` | TLS/SNI и reverse proxy доменов станции |
 
@@ -110,8 +110,7 @@ Telegram (`TELEGRAM_BOT_TOKEN`). Доставка at-most-once.
 
 - Один worktree `main`; Rust-only enforced by `xtask policy`; CI —
   `.github/workflows/ci.yml`.
-- Legacy-крейты `orbita-agent`, `orbita-processor`, `orbita-tts`,
-  `orbita-glagol`, `orbita-cli` и прежний gateway-bridge удалены.
+- Все legacy-крейты, старые LLM/gateway-контейнеры и их артефакты удалены.
 - Ветка `feat/yandex-search` сохранена; DDG в `main`.
 
 ## 8. Ограничения
@@ -120,8 +119,6 @@ Telegram (`TELEGRAM_BOT_TOKEN`). Доставка at-most-once.
   медленно, голос — только короткие реплики.
 - Voice agent не хранит историю; каждый запрос — системный промпт + фраза.
 - Агент отдаёт ответ целиком, без пофразового стриминга.
-- Dashboard содержит legacy JS asset и ссылки на удалённые processor/SearXNG;
-  исключён из policy allowlist до переписывания/удаления.
 - Telegram/mobile/web и Wyoming не подключены.
 
 ## 9. Проверки и откат

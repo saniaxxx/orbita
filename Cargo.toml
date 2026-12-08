@@ -7,7 +7,6 @@ members = [
     "crates/orbita-proto",
     "crates/orbita-quasar",
     "crates/orbita-station-sim",
-    "crates/orbita-dashboard",
     "crates/orbita-home",
     "crates/orbita-home-mcp",
     "crates/orbita-intent-model",

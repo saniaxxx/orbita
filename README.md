@@ -24,7 +24,7 @@ PVE `192.168.250.10`, Tesla P4 8 ГБ.
 
 | CT | Имя | IP | Роль |
 |---|---|---|---|
-| 111 | `orbita-rust` | `.105` | ASR, TTS, adapter, quasar, home-MCP, TV, search, dashboard |
+| 111 | `orbita-rust` | `.105` | ASR, TTS, adapter, quasar, home-MCP, TV, search |
 | 112 | `orbita-strata` | `.108` | Strata host, Inkling-2-Mini SQ-10, voice-agent, P4 |
 | 103 | `nginxproxymanager` | `.149` | TLS/SNI и reverse proxy для доменов станции |
 
@@ -55,7 +55,6 @@ Sber — `.111`.
 | `orbita-home` / `orbita-home-mcp` | Wiren Board MQTT и MCP-фасад |
 | `orbita-tv` | Android TV Remote v2 и ADB |
 | `orbita-mcp-search` / `orbita-ddg-search` | MCP-поиск и DDG upstream |
-| `orbita-dashboard` | веб-панель пайплайна |
 | `orbita-station-sim` | симулятор станции |
 | `orbita-voice-agent` | Rust-ядро с коротким промптом и NDJSON `/turn` |
 

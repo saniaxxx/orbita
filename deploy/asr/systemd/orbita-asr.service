@@ -5,7 +5,6 @@ Wants=network-online.target
 # PREPARED, NOT INSTALLED. TEN VAD + energy gate are ported and have passed
 # L2/L3 replay (see deploy/asr/README.md); enabling on :8006 is still the
 # owner's decision, and a live station (L4) check is outstanding.
-Conflicts=qsg-asr.service
 
 [Service]
 Type=simple
@@ -14,8 +13,8 @@ Environment=HOST=0.0.0.0
 Environment=PORT=8006
 Environment=ENGINE=gigaam
 Environment=VAD=ten
-# Pinned copy installed by install-ten-vad.sh; byte-identical to qsg's
-# library. libc++1 must be installed. The .so is not vendored in git.
+# Pinned copy installed by install-ten-vad.sh; libc++1 must be installed.
+# The .so is not vendored in git.
 Environment=TEN_VAD_LIB=/opt/orbita/lib/libten_vad.so
 Environment=LD_LIBRARY_PATH=/opt/orbita/lib
 Environment=GIGAAM_MODEL=v4_e2e_rnnt
@@ -23,10 +22,10 @@ Environment=GIGAAM_QUANTIZATION=int8
 Environment=GIGAAM_DEVICE=cpu
 Environment=GIGAAM_MODEL_DIR=/opt/orbita/models/gigaam-v4-onnx
 Environment=ASR_THREADS=3
-# Gain once in the streaming path (before VAD), like qsg; no second gain.
+# Gain once in the streaming path (before VAD); no second gain.
 Environment=INPUT_GAIN=30
 Environment=RECOGNIZE_GAIN=1
-# Match qsg-asr: TEN VAD threshold, EOU/min speech, and the energy gate.
+# TEN VAD threshold, EOU/min speech and the energy gate.
 Environment=VAD_THRESHOLD=0.3
 Environment=VAD_ENERGY_GATE_RATIO=0.3
 Environment=VAD_ENERGY_GATE_MAX_RMS=900

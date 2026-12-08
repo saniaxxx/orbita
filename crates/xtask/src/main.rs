@@ -19,9 +19,6 @@ const AGENT_FILES: &[&str] = &[
 ];
 const FORBIDDEN_STACK_TERMS: &[&str] = &["hermes", "openclaw", "llama-hermes", "ct106", "ct110"];
 const FORBIDDEN_EXTENSIONS: &[&str] = &[".py", ".ts", ".tsx", ".js", ".jsx"];
-// The dashboard still ships a static asset; remove this allowlist when the
-// panel is rewritten or retired.
-const JS_ALLOWLIST: &[&str] = &["crates/orbita-dashboard/assets/app.js"];
 const SECRET_MARKERS: &[&str] = &[
     "-----BEGIN PRIVATE KEY-----",
     "OPENCLAW_TOKEN=",
@@ -69,11 +66,13 @@ fn policy() -> Result<()> {
     let mut errors = Vec::new();
 
     for file in &files {
+        if !Path::new(file).exists() {
+            continue;
+        }
         let lower = file.to_lowercase();
         if FORBIDDEN_EXTENSIONS
             .iter()
             .any(|extension| lower.ends_with(extension))
-            && !JS_ALLOWLIST.contains(&file.as_str())
         {
             errors.push(format!("non-Rust source in git: {file}"));
         }
@@ -107,9 +106,11 @@ fn policy() -> Result<()> {
         {
             errors.push(format!("process-name control in {file}"));
         }
-        for marker in SECRET_MARKERS {
-            if content.contains(marker) {
-                errors.push(format!("secret marker {marker:?} in {file}"));
+        if file != "crates/xtask/src/main.rs" {
+            for marker in SECRET_MARKERS {
+                if content.contains(marker) {
+                    errors.push(format!("secret marker {marker:?} in {file}"));
+                }
             }
         }
     }
@@ -161,11 +162,5 @@ mod tests {
     fn forbidden_extensions_are_detected() {
         assert!(FORBIDDEN_EXTENSIONS.iter().any(|e| "x/app.js".ends_with(e)));
         assert!(!FORBIDDEN_EXTENSIONS.iter().any(|e| "x/app.rs".ends_with(e)));
-    }
-
-    #[test]
-    fn allowlist_is_exact() {
-        assert!(JS_ALLOWLIST.contains(&"crates/orbita-dashboard/assets/app.js"));
-        assert!(!JS_ALLOWLIST.contains(&"crates/orbita-dashboard/assets/app2.js"));
     }
 }

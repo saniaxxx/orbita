@@ -1804,23 +1804,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "orbita-dashboard"
-version = "1.0.0"
-dependencies = [
- "anyhow",
- "axum",
- "futures-util",
- "http-body-util",
- "orbita-core",
- "serde",
- "serde_json",
- "tokio",
- "tokio-stream",
- "tower",
- "tracing",
-]
-
-[[package]]
 name = "orbita-ddg-search"
 version = "1.0.0"
 dependencies = [
@@ -3654,7 +3637,6 @@ dependencies = [
  "futures-core",
  "pin-project-lite",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]
