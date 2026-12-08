@@ -1,8 +1,9 @@
 //! Minimal `/turn` bridge for the station adapter.
 //!
-//! The response shape matches the voice-agent bridge: NDJSON lines with
-//! `delta`, `done` and `timing`. The first version returns one delta after the
-//! complete backend answer; sentence streaming can come later.
+//! The response is NDJSON streamed while the backend answers: one `delta` line
+//! per content chunk, then `done` with the full text, then `timing`. The
+//! adapter splits the first sentence out of the deltas and starts TTS without
+//! waiting for the rest of the reply.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -14,10 +15,12 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures_util::stream;
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 
 use crate::config::Config;
-use crate::llm::measure_once;
+use crate::llm::measure_streaming;
 
 pub async fn run(config: Config, host: &str, port: u16) -> Result<()> {
     let state = Arc::new(config);
@@ -68,35 +71,50 @@ async fn turn(State(config): State<Arc<Config>>, body: Bytes) -> Response {
         .to_owned();
 
     let started = Instant::now();
-    match measure_once(&config, &text).await {
-        Ok(measurement) => {
-            let mut output = String::new();
-            output.push_str(&json!({"type": "delta", "text": measurement.text}).to_string());
-            output.push('\n');
-            output.push_str(
-                &json!({"type": "done", "text": measurement.text, "session_id": session_key})
-                    .to_string(),
-            );
-            output.push('\n');
-            output.push_str(
-                &json!({"type": "timing", "seconds": started.elapsed().as_secs_f64()}).to_string(),
-            );
-            output.push('\n');
-            ndjson(output)
-        }
-        Err(error) => {
-            let line = json!({"type": "error", "error": format!("{error:#}")}).to_string();
-            ndjson(format!("{line}\n"))
-        }
-    }
-}
+    let (delta_tx, mut delta_rx) = mpsc::unbounded_channel::<String>();
+    let (line_tx, line_rx) = mpsc::unbounded_channel::<String>();
 
-fn ndjson(body: String) -> Response {
+    let delta_lines = line_tx.clone();
+    let forwarder = tokio::spawn(async move {
+        while let Some(delta) = delta_rx.recv().await {
+            let line = json!({"type": "delta", "text": delta}).to_string() + "\n";
+            if delta_lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    tokio::spawn(async move {
+        let result = measure_streaming(&config, &text, &delta_tx).await;
+        drop(delta_tx);
+        let _ = forwarder.await;
+        let line = match result {
+            Ok(measurement) => {
+                let done =
+                    json!({"type": "done", "text": measurement.text, "session_id": session_key})
+                        .to_string();
+                let timing = json!({"type": "timing", "seconds": started.elapsed().as_secs_f64()})
+                    .to_string();
+                format!("{done}\n{timing}\n")
+            }
+            Err(error) => {
+                json!({"type": "error", "error": format!("{error:#}")}).to_string() + "\n"
+            }
+        };
+        let _ = line_tx.send(line);
+    });
+
+    let body = stream::unfold(line_rx, |mut lines| async move {
+        lines
+            .recv()
+            .await
+            .map(|line| (Ok::<_, std::io::Error>(Bytes::from(line)), lines))
+    });
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/x-ndjson")
         .header(header::CACHE_CONTROL, "no-cache")
-        .body(Body::from(body))
+        .body(Body::from_stream(body))
         .expect("static response headers are valid")
 }
 

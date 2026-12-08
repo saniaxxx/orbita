@@ -121,6 +121,8 @@ fn policy() -> Result<()> {
         "docs/plan.md",
         "docs/state.md",
         "deploy/systemd/orbita-station-adapter.service.d/60-agent.conf",
+        "deploy/systemd/strata-host.service",
+        "deploy/strata/sq-10-2k.json",
     ] {
         if !Path::new(required).exists() {
             errors.push(format!("required file missing: {required}"));

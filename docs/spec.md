@@ -23,7 +23,8 @@
 - **Ядро:** Rust `orbita-voice-agent`; короткий промпт, OpenAI-совместимый
   backend, NDJSON `/turn`.
 - **Модель:** Strata Inkling-2-Mini SQ-10 на P4, 1 слот, 2k контекст, KV fp8,
-  RAM-эксперты; prompt cache.
+  RAM-эксперты; prompt cache; systemd `strata-host.service`, API в LAN,
+  наружу — через NPM.
 - **Интерфейсы:** станция/quasar, Wyoming, Telegram/mobile/web.
 
 ## 3. Контракт
@@ -40,10 +41,11 @@
 1. ASR GigaAM-v4 e2e int8 + TEN VAD; финальный текст по VAD.
 2. Адаптер: wake/empty, dry-run, подтверждение NAS, intent-модель.
 3. Deterministic executor по domain; иначе voice agent.
-4. TTS Piper Ogg Opus 48 кГц; несколько частей — под флагом streaming.
+4. TTS Piper Ogg Opus 48 кГц; первая фраза озвучивается сразу, остальное —
+   по мере стриминга ответа.
 
-Задержка: короткий ответ ≤2–3 с от конца фразы; первый звук не должен ждать
-полного ответа там, где включён streaming.
+Задержка: короткий ответ ≤2–3 с от конца фразы; первый звук не ждёт полного
+ответа — адаптер отдаёт первую фразу из NDJSON-стрима агента.
 
 ## 5. Deterministic layer
 
@@ -71,6 +73,8 @@
 - Запрос = системный промпт + текущая фраза; история не копится.
 - `enable_thinking=false`; `AGENT_RAW_TEXT=1`, чтобы служебные инструкции
   адаптера не попадали в вопрос.
+- `/turn` стримит NDJSON `delta`/`done`/`timing`; адаптер режет первую фразу
+  и отдаёт её станции до завершения ответа.
 - Prompt cache используется для скорости; conversation cache не нужен при
   статeless-агенте.
 - Модель не публикует команды устройствам; это делает executor.

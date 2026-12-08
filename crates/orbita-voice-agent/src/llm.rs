@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 
 use crate::config::Config;
 
@@ -28,6 +29,24 @@ struct StreamState {
 /// One streamed chat completion. Measures from request start to the first
 /// content delta, then to the end of the stream.
 pub async fn measure_once(config: &Config, text: &str) -> Result<Measurement> {
+    measure_with(config, text, None).await
+}
+
+/// Same as [`measure_once`], forwarding every content delta to `deltas` as it
+/// arrives so the caller can speak before the answer is complete.
+pub async fn measure_streaming(
+    config: &Config,
+    text: &str,
+    deltas: &mpsc::UnboundedSender<String>,
+) -> Result<Measurement> {
+    measure_with(config, text, Some(deltas)).await
+}
+
+async fn measure_with(
+    config: &Config,
+    text: &str,
+    deltas: Option<&mpsc::UnboundedSender<String>>,
+) -> Result<Measurement> {
     let mut messages = Vec::new();
     if !config.system_prompt.trim().is_empty() {
         messages.push(json!({"role": "system", "content": config.system_prompt}));
@@ -77,13 +96,19 @@ pub async fn measure_once(config: &Config, text: &str) -> Result<Measurement> {
             let Ok(value) = serde_json::from_str::<Value>(data) else {
                 continue;
             };
-            apply_chunk(&value, &mut state);
+            let content = apply_chunk(&value, &mut state);
+            if let Some(deltas) = deltas
+                && !content.is_empty()
+            {
+                let _ = deltas.send(content.to_owned());
+            }
         }
     }
     Ok(finish(state, started))
 }
 
-fn apply_chunk(value: &Value, state: &mut StreamState) {
+/// Applies one SSE payload and returns the content delta it carried.
+fn apply_chunk<'a>(value: &'a Value, state: &mut StreamState) -> &'a str {
     if let Some(usage) = value.get("usage") {
         if let Some(tokens) = usage.get("prompt_tokens").and_then(Value::as_u64) {
             state.prompt_tokens = Some(tokens);
@@ -93,13 +118,14 @@ fn apply_chunk(value: &Value, state: &mut StreamState) {
         }
     }
     let Some(choices) = value.get("choices").and_then(Value::as_array) else {
-        return;
+        return "";
     };
+    let mut content = "";
     for choice in choices {
         let Some(delta) = choice.pointer("/delta") else {
             continue;
         };
-        let content = delta
+        let part = delta
             .get("content")
             .and_then(Value::as_str)
             .unwrap_or_default();
@@ -107,11 +133,13 @@ fn apply_chunk(value: &Value, state: &mut StreamState) {
             .get("reasoning_content")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if !content.is_empty() || !reasoning.is_empty() {
+        if !part.is_empty() || !reasoning.is_empty() {
             state.first_delta.get_or_insert_with(Instant::now);
         }
-        state.text.push_str(content);
+        state.text.push_str(part);
+        content = part;
     }
+    content
 }
 
 fn finish(state: StreamState, started: Instant) -> Measurement {
@@ -142,10 +170,9 @@ mod tests {
     #[test]
     fn first_delta_sets_ttft_and_usage_is_kept() {
         let mut state = StreamState::default();
-        apply_chunk(
-            &json!({"choices": [{"delta": {"content": "При"}}]}),
-            &mut state,
-        );
+        let chunk = json!({"choices": [{"delta": {"content": "При"}}]});
+        let delta = apply_chunk(&chunk, &mut state);
+        assert_eq!(delta, "При");
         assert!(state.first_delta.is_some());
         assert_eq!(state.text, "При");
         apply_chunk(

@@ -9,7 +9,7 @@ PVE `192.168.250.10` (PVE 9.1.2, i3-7350K, 15 GiB), Tesla P4 8 ГБ на хос�
 | CT | Имя | IP | Роль |
 |---|---|---|---|
 | 111 | `orbita-rust` | `.105` | quasar :31120/:31121, ASR :8006, TTS :9172, adapter :8081, home-MCP :8897, TV :8898, search :8899, DDG :8888 |
-| 112 | `orbita-strata` | `.108` | Strata host :8091, Inkling-2-Mini SQ-10, `orbita-voice-agent` :8083, P4 |
+| 112 | `orbita-strata` | `.108` | Strata host :8091 (`strata-host.service`), Inkling-2-Mini SQ-10, `orbita-voice-agent` :8083, P4 |
 | 103 | `nginxproxymanager` | `.149` | TLS/SNI и reverse proxy доменов станции |
 
 Станция — `.112`; Wiren Board — `.110`; TCL — `.109`; Sber — `.111`.
@@ -33,8 +33,12 @@ PVE `192.168.250.10` (PVE 9.1.2, i3-7350K, 15 GiB), Tesla P4 8 ГБ на хос�
   (`--ram-experts-gb 5.5`, без SSD), conversation cache выключен.
   Замер: decode 7,5 tok/s, TTFT 1,1 с холодный / 0,14 с тёплый.
 - Voice agent: системный промпт 49 токенов, `AGENT_RAW_TEXT=1`, NDJSON
-  `/turn`. Первый ответ «привет» ~2,4–3 с, свободный вопрос ~5–6 с (ответ
-  отдаётся целиком, без пофразового стриминга).
+  `/turn`; `delta`-строки идут по мере генерации. `STREAM_REPLIES=true`:
+  адаптер отдаёт первую фразу станции, не дожидаясь полного ответа.
+  Замер: первый `delta` 1,17 с, полный ответ 3,2 с; первая фраза на станции
+  через адаптер — 2,4 с (было 5,7 с до стриминга).
+- Strata host — systemd `strata-host.service`, `enable --now`; после рестарта
+  поднимается за ~35 с. API не закрывается: слушает LAN и доступен через NPM.
 
 ## 3. Маршрутизация адаптера
 
@@ -99,12 +103,14 @@ Telegram (`TELEGRAM_BOT_TOKEN`). Доставка at-most-once.
 ## 6. Агент и модель
 
 - `orbita-voice-agent`: Rust, OpenAI-совместимый backend, короткий промпт,
-  `measure` и `serve` (NDJSON `/turn`, `/health`).
+  `measure` и `serve` (стриминговый NDJSON `/turn`, `/health`).
 - `enable_thinking=false` через `chat_template_kwargs`; без этого Qwen тратил
   весь `max_tokens` на reasoning.
 - `AGENT_RAW_TEXT=1` убирает служебную инструкцию/время адаптера из вопроса.
 - Strata host UI: `http://192.168.250.108:8091/`; API `/v1`; ключа нет,
-  доступен всей LAN.
+  доступен всей LAN. Через NPM (`192.168.250.149`) — `https://strata.home.lan`
+  (proxy host 100, wildcard `*.home.lan`, SSE без буферизации); имя разрешено
+  в Strata через `STRATA_ALLOWED_HOSTS=strata.home.lan`.
 
 ## 7. Репозиторий
 
@@ -118,7 +124,6 @@ Telegram (`TELEGRAM_BOT_TOKEN`). Доставка at-most-once.
 - Strata SQ-10 на P4: 7,5 tok/s decode, 2k контекст; для длинных ответов
   медленно, голос — только короткие реплики.
 - Voice agent не хранит историю; каждый запрос — системный промпт + фраза.
-- Агент отдаёт ответ целиком, без пофразового стриминга.
 - Telegram/mobile/web и Wyoming не подключены.
 
 ## 9. Проверки и откат
@@ -127,6 +132,10 @@ Telegram (`TELEGRAM_BOT_TOKEN`). Доставка at-most-once.
 cargo run -p xtask -- policy
 cargo run -p xtask -- gates
 ```
+
+Тяжёлые сборки и тесты — только на локальной машине (Mac,
+`CARGO_TARGET_DIR=/tmp/orbita-target`). На CT111 (6 ГБ, без swap) полный
+clippy убивается OOM; контейнеры — только для запуска сервисов и деплоя.
 
 Быстро:
 
@@ -137,5 +146,6 @@ ssh root@192.168.250.10 'pct exec 112 -- curl -sS http://127.0.0.1:8091/v1/model
 ```
 
 Откат голосового ядра: вернуть `deploy/systemd/orbita-station-adapter.service.d/60-agent.conf`
-на прежний URL, перезапустить адаптер. Strata/agent останавливаются через
-`systemctl stop orbita-voice-agent`; модель и host — в CT112.
+на прежний URL и `STREAM_REPLIES=false`, перезапустить адаптер. Strata/agent
+останавливаются через `systemctl stop orbita-voice-agent` и
+`systemctl stop strata-host`; модель и профиль — `deploy/strata/sq-10-2k.json`.

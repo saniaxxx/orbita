@@ -1,0 +1,73 @@
+{
+  "exe": "component:strata-inkling",
+  "args": [
+    "--native",
+    "/root/models/Inkling-2-Mini-Local-SQ-10-ARA.strata",
+    "--max-context",
+    "2048",
+    "--kv",
+    "fp8",
+    "--vram-experts-gb",
+    "3.82",
+    "--ram-experts-gb",
+    "5.50",
+    "--draft",
+    "off"
+  ],
+  "cwd": "/opt/strata-control",
+  "tokenizer": "/root/.local/share/strata/Strata-data/packs/inkling-2-mini-custom-inkling-sq10/tokenizer",
+  "model_name": "inkling-2-mini-custom-inkling-sq10",
+  "arch": "inkling2_loop",
+  "log": "/root/.local/state/strata/launch/sq-10-2k.engine.log",
+  "lib_dirs": [],
+  "port": 8091,
+  "drafting": "off",
+  "parallel": 1,
+  "gpu": 0,
+  "gpus_asked": true,
+  "custom": true,
+  "display_name": "inkling-sq10",
+  "base_family": "inkling-2-mini",
+  "base_model": "SQ-10",
+  "custom_bytes": 10475679744,
+  "custom_source": "/root/models/Inkling-2-Mini-Local-SQ-10-ARA.strata",
+  "args_written": [
+    "--native",
+    "/root/models/Inkling-2-Mini-Local-SQ-10-ARA.strata",
+    "--max-context",
+    "2048",
+    "--kv",
+    "fp8",
+    "--vram-experts-gb",
+    "3.82",
+    "--ram-experts-gb",
+    "5.50",
+    "--draft",
+    "off"
+  ],
+  "state_epoch": 1,
+  "host": "127.0.0.1",
+  "open_browser": false,
+  "user_args": [
+    "--draft",
+    "off"
+  ],
+  "launch_set": [
+    "--draft"
+  ],
+  "args_derived": [
+    "--native",
+    "/root/models/Inkling-2-Mini-Local-SQ-10-ARA.strata",
+    "--max-context",
+    "2048",
+    "--kv",
+    "fp8",
+    "--vram-experts-gb",
+    "3.82",
+    "--ram-experts-gb",
+    "5.50",
+    "--draft",
+    "off"
+  ],
+  "conversation_cache_gb": 0
+}

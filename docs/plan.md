@@ -23,7 +23,8 @@
 - Adapter: intent-модель model-only, журнал, deterministic executors,
   нативный планировщик, поиск, NAS, дом, ТВ, шторы.
 - Voice agent на Rust; Strata SQ-10 на P4: 7,5 tok/s, 2k контекст,
-  prompt cache, LAN UI.
+  prompt cache, LAN UI, systemd `strata-host.service` (NPM наружу).
+- Стриминг `/turn` → первая фраза станции на 2,4 с вместо 5,7 с.
 - Legacy-крейты и старые LLM/gateway-контейнеры удалены.
 - `xtask policy`/`gates`, CI, Rust-only и stale-name проверки.
 
