@@ -1,26 +1,13 @@
-# orbita — правила для агентов
+# orbita — agent rules
 
-- Сначала прочитать `docs/state.md` (текущее состояние), `docs/spec.md`
-  (целевая архитектура) и `docs/plan.md`.
-- Весь код пишем на Rust: прикладная логика и сервисы — Rust-крейты. Python,
-  TypeScript и JavaScript в репозиторий не добавлять. Shell — только
-  deploy/install-обвязка, без бизнес-логики.
-- Одна ветка — `main` (решение пользователя 08.11.2026: фичеветки, включая
-  ASR и home-MCP, влиты). Короткие ветки/worktree — только на время задачи,
-  затем в `main`; push — только по решению пользователя.
-- Перед выводом «готово» прогнать офлайн-ворота:
-  `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
-  и `cargo test --workspace`.
-- Старые спеки и замеры доступны в git-истории; в `docs/` только актуальные
-  `spec.md`, `plan.md`, `state.md`, `README.md`.
-- Не коммитить секреты, записи голоса и приватные запросы.
-- Не выдавать L0–L2 за проверку на реальной станции; указывать уровень проверки.
-- Не подгонять тесты под неверное поведение: эталон — текущий рабочий стек и spec.
-- Не использовать `pgrep`/`pkill -f` через SSH для управления сервисами:
-  шаблон совпадает с собственной командной строкой, процесс/шелл может
-  убить сам себя. Управлять через `systemctl`, явный PID, pid/lock-файл.
-- Длинные remote-команды не собирать из вложенных кавычек и `2>/dev/null`
-  (в `csh`/`sh` это даёт `Ambiguous output redirect`/`unexpected EOF`).
-  Передавать скрипт файлом/base64/stdin и запускать отдельно.
-- Ждать готовность сервиса по `health`/журналу/lock-файлу, а не по
-  `pgrep`; таймауты и retry — в скрипте.
+- Rust only; Python/TS/JS are not accepted. `cargo run -p xtask -- policy`
+  enforces this and the other checks below.
+- One branch `main`; push only when the owner asks.
+- Before saying done: `cargo run -p xtask -- gates` and `-- policy` must pass.
+- Keep only current `spec/plan/state/README`; history lives in git.
+- Never commit secrets, voice recordings or private requests.
+- State the verification level; never present offline work as a live-station test.
+- Do not weaken tests to fit wrong behaviour; the working stand and spec win.
+- Remote control: use `systemctl`, an explicit PID or a lock file — not `pgrep`/
+  `pkill -f` over SSH. Pass long commands as a file/stdin, and wait on health or
+  a lock, not on a process name.

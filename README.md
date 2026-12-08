@@ -76,7 +76,6 @@ cargo test --workspace
 - `docs/spec.md` — целевая архитектура и требования.
 - `docs/plan.md` — текущий план.
 - `docs/state.md` — фактическое состояние стенда.
-- `docs/README.md` — индекс.
 
 История решений и старые замеры — в git-истории. Ветка `feat/yandex-search`
 сохраняет Яндекс-вариант HTML-поиска; в `main` — DuckDuckGo.

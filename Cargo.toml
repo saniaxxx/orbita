@@ -12,6 +12,7 @@ members = [
     "crates/orbita-home-mcp",
     "crates/orbita-intent-model",
     "crates/orbita-voice-agent",
+    "crates/xtask",
     "crates/orbita-intents",
     "crates/orbita-mcp-client",
     "crates/orbita-mcp-http",
