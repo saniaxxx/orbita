@@ -41,9 +41,14 @@ for package in "${packages[@]}"; do
   args+=(-p "$package")
 done
 
+mkdir -p dist/linux
+# A failed build must not leave yesterday's binary for deploy.sh to pick up.
+for package in "${packages[@]}"; do
+  rm -f "dist/linux/$package"
+done
+
 cargo zigbuild --release --target "$target" "${args[@]}"
 
-mkdir -p dist/linux
 for package in "${packages[@]}"; do
   cp "$CARGO_TARGET_DIR/$triple/release/$package" "dist/linux/$package"
   echo "built dist/linux/$package"

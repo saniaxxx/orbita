@@ -537,9 +537,13 @@ async fn replays_the_recorded_voice_fixture() {
             Some(Received::Alice(response)) => alice = Some(*response),
             Some(Received::Close(control)) => {
                 closes.push(control.stream_id);
-                if closes.len() == 2 {
-                    break;
+                // The finished response follows the single close.
+                if let Some(Received::Alice(response)) =
+                    next_received(&mut socket, Duration::from_millis(500)).await
+                {
+                    alice = Some(*response);
                 }
+                break;
             }
             _ => {}
         }
@@ -553,7 +557,7 @@ async fn replays_the_recorded_voice_fixture() {
             .and_then(|speech| speech.text.as_deref()),
         Some("Готово. Всё сделано.")
     );
-    assert_eq!(closes, [1025, 1026]);
+    assert_eq!(closes, [1025]);
     assert_eq!(
         harness.processor.texts.lock().unwrap().as_slice(),
         ["Алиса, привет"]
@@ -598,9 +602,13 @@ async fn voice_turn_end_to_end() {
             Received::Audio { stream_id, bytes } => audio.push((stream_id, bytes)),
             Received::Close(control) => {
                 closes.push(control.stream_id);
-                if closes.len() == 2 {
-                    break;
+                // The finished response follows the single close.
+                if let Some(Received::Alice(response)) =
+                    next_received(&mut socket, Duration::from_millis(500)).await
+                {
+                    alice = Some(*response);
                 }
+                break;
             }
             _ => {}
         }
@@ -631,15 +639,15 @@ async fn voice_turn_end_to_end() {
     assert!(names.iter().any(|name| name == "tts_play_placeholder"));
     assert!(!names.iter().any(|name| name == "unknown_thing"));
 
-    // The adapter sent two parts: "Готово." and "Всё сделано.".
-    assert_eq!(tts_streams, [Some(1025), Some(1026)]);
+    // The adapter sent two parts: "Готово." and "Всё сделано." — one stream.
+    assert_eq!(tts_streams, [Some(1025)]);
     assert_eq!(audio.len(), 2);
     assert_eq!(audio[0].0, 1025);
-    assert_eq!(audio[1].0, 1026);
+    assert_eq!(audio[1].0, 1025);
     assert_eq!(audio[0].1, b"OggS-fake-tts-audio");
     assert_eq!(audio[1].1, b"OggS-fake-tts-audio");
-    // Each part is its own stream and closes right after its audio.
-    assert_eq!(closes, [1025, 1026]);
+    // The whole answer is one stream, closed once.
+    assert_eq!(closes, [1025]);
 
     assert!(harness.processor.prepared.load(Ordering::Relaxed));
     assert_eq!(
@@ -718,18 +726,19 @@ async fn should_listen_is_forwarded() {
     send_audio(&mut socket, 42).await;
 
     // A streamed answer opens with a partial response (`shouldListen` is not
-    // known yet) and closes with the finished one that carries it.
+    // known yet); the finished one follows the single stream close.
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut alice = None;
-    let mut closes = 0;
     while Instant::now() < deadline {
         match next_received(&mut socket, Duration::from_millis(500)).await {
             Some(Received::Alice(response)) => alice = Some(*response),
             Some(Received::Close(_)) => {
-                closes += 1;
-                if closes == 2 {
-                    break;
+                if let Some(Received::Alice(response)) =
+                    next_received(&mut socket, Duration::from_millis(500)).await
+                {
+                    alice = Some(*response);
                 }
+                break;
             }
             Some(Received::Other) | None => {}
             Some(_) => {}

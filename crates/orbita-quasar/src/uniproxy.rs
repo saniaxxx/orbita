@@ -863,11 +863,12 @@ async fn run_turn(
     refs: AnswerRefs,
     context: &DirectiveContext,
 ) {
-    // The adapter may stream the answer in parts. Speak each part as it
-    // arrives: the station starts playing the first sentence while the model
-    // is still generating the rest. The early `AliceResponse` carries the
-    // first part as its text; the finished answer follows as the final
-    // response with the full text, directives and `shouldListen`.
+    // The adapter may stream the answer in parts. The station plays one TTS
+    // stream per turn, so the parts share it: the stream is opened with the
+    // first part, each next part's audio is appended as it arrives, and one
+    // close ends the answer. The early `AliceResponse` carries the first
+    // part; the finished one (full text, directives, `shouldListen`) follows
+    // after the close.
     let started = std::time::Instant::now();
     let (parts_tx, mut parts_rx) = mpsc::unbounded_channel::<String>();
     let mut ask = Box::pin(processor::ask(
@@ -880,6 +881,7 @@ async fn run_turn(
     ));
     let mut sent_response = false;
     let mut spoken = String::new();
+    let mut stream_id: Option<i64> = None;
 
     let answer = loop {
         tokio::select! {
@@ -899,7 +901,16 @@ async fn run_turn(
                     );
                     sent_response = true;
                 }
-                let _ = speak_part(config, out, next_output_stream_id, &part, &refs).await;
+                let id = match stream_id {
+                    Some(id) => id,
+                    None => {
+                        let id = next_output_stream_id.fetch_add(1, Ordering::Relaxed) + 1;
+                        send_tts_open(out, id, &refs.reference_message_id);
+                        stream_id = Some(id);
+                        id
+                    }
+                };
+                append_audio(config, out, id, &part).await;
                 tracing::info!(
                     elapsed_ms = started.elapsed().as_millis(),
                     chars = part.chars().count(),
@@ -914,6 +925,9 @@ async fn run_turn(
         Ok(answer) => answer,
         Err(error) => {
             tracing::warn!(%error, "processor failed");
+            if let Some(id) = stream_id {
+                send_tts_close(out, id);
+            }
             return;
         }
     };
@@ -934,24 +948,20 @@ async fn run_turn(
             );
             sent_response = true;
         }
-        let _ = speak_part(config, out, next_output_stream_id, &part, &refs).await;
+        let id = match stream_id {
+            Some(id) => id,
+            None => {
+                let id = next_output_stream_id.fetch_add(1, Ordering::Relaxed) + 1;
+                send_tts_open(out, id, &refs.reference_message_id);
+                stream_id = Some(id);
+                id
+            }
+        };
+        append_audio(config, out, id, &part).await;
         processor::merge_text(&mut spoken, &part);
     }
 
     if sent_response {
-        // The finished answer carries the full text, directives and
-        // `shouldListen`; the station gets it as a final response after the
-        // parts that were already spoken (the TS quasar sends one response
-        // per partial too). Only the tail is synthesized: the spoken parts
-        // are a prefix of the finished text.
-        let mut directives: Vec<TDirective> = answer
-            .directives
-            .iter()
-            .filter_map(|call| directives::convert(call, context))
-            .collect();
-        directives.push(directives::tts_play_placeholder(None));
-        send_alice_response(out, &answer.text, &directives, answer.should_listen, &refs);
-
         let remainder = match answer.text.strip_prefix(spoken.as_str()) {
             Some(remainder) => remainder.trim().to_owned(),
             None => {
@@ -963,9 +973,24 @@ async fn run_turn(
                 answer.text.clone()
             }
         };
-        if !remainder.is_empty() {
-            let _ = speak_part(config, out, next_output_stream_id, &remainder, &refs).await;
+        if !remainder.is_empty()
+            && let Some(id) = stream_id
+        {
+            append_audio(config, out, id, &remainder).await;
         }
+        if let Some(id) = stream_id {
+            send_tts_close(out, id);
+        }
+
+        // The finished answer carries the full text, directives and
+        // `shouldListen`; it goes after the audio so it cannot cut playback.
+        let mut directives: Vec<TDirective> = answer
+            .directives
+            .iter()
+            .filter_map(|call| directives::convert(call, context))
+            .collect();
+        directives.push(directives::tts_play_placeholder(None));
+        send_alice_response(out, &answer.text, &directives, answer.should_listen, &refs);
         tracing::info!(
             elapsed_ms = started.elapsed().as_millis(),
             parts = answer.parts.len(),
@@ -978,27 +1003,11 @@ async fn run_turn(
     deliver_answer(config, out, next_output_stream_id, answer, &refs, context).await;
 }
 
-/// Synthesizes one part and sends it as its own TTS stream.
-async fn speak_part(
-    config: &Config,
-    out: &Outgoing,
-    next_output_stream_id: &Arc<AtomicI64>,
-    part: &str,
-    refs: &AnswerRefs,
-) -> Option<i64> {
+/// Synthesizes one part and appends its audio to the open TTS stream.
+async fn append_audio(config: &Config, out: &Outgoing, stream_id: i64, part: &str) {
     match synthesize(config, part).await {
-        Ok(audio) => {
-            let stream_id = next_output_stream_id.fetch_add(1, Ordering::Relaxed) + 1;
-            send_tts_speak(out, &audio, stream_id, &refs.reference_message_id);
-            // Each part is a self-contained stream: the station finishes the
-            // first sentence and accepts the next stream that follows.
-            send_tts_close(out, stream_id);
-            Some(stream_id)
-        }
-        Err(error) => {
-            tracing::warn!(%error, "TTS synthesis failed");
-            None
-        }
+        Ok(audio) => send_tts_audio(out, stream_id, &audio),
+        Err(error) => tracing::warn!(%error, "TTS synthesis failed"),
     }
 }
 
@@ -1023,9 +1032,6 @@ async fn deliver_answer(
         return;
     }
 
-    // The adapter streams the first sentence and then the rest. Synthesize
-    // each part as its own TTS stream; each stream is closed right after its
-    // audio so the station moves on to the next part.
     let parts = if answer.parts.is_empty() {
         vec![answer.text]
     } else {
@@ -1036,7 +1042,14 @@ async fn deliver_answer(
         .map(|part| part.trim())
         .filter(|part| !part.is_empty())
     {
-        let _ = speak_part(config, out, next_output_stream_id, part, refs).await;
+        match synthesize(config, part).await {
+            Ok(audio) => {
+                let stream_id = next_output_stream_id.fetch_add(1, Ordering::Relaxed) + 1;
+                send_tts_speak(out, &audio, stream_id, &refs.reference_message_id);
+                send_tts_close(out, stream_id);
+            }
+            Err(error) => tracing::warn!(%error, "TTS synthesis failed"),
+        }
     }
 }
 
@@ -1095,7 +1108,7 @@ fn send_alice_response(
     out.send_aapi(&message);
 }
 
-fn send_tts_speak(out: &Outgoing, audio: &[u8], stream_id: i64, reference_message_id: &str) {
+fn send_tts_open(out: &Outgoing, stream_id: i64, reference_message_id: &str) {
     let speak = TServerMessage {
         message: Some(ServerMessage::Event(ServerEvent {
             header: Some(TEventHeader {
@@ -1113,12 +1126,19 @@ fn send_tts_speak(out: &Outgoing, audio: &[u8], stream_id: i64, reference_messag
         ..Default::default()
     };
     out.send_aapi(&speak);
+}
 
+fn send_tts_audio(out: &Outgoing, stream_id: i64, audio: &[u8]) {
     // The wire format uses a 32-bit stream id, unlike the int64 in the
     // protobuf event header.
     let mut frame = (stream_id as u32).to_be_bytes().to_vec();
     frame.extend_from_slice(audio);
     out.send(Message::Binary(frame.into()));
+}
+
+fn send_tts_speak(out: &Outgoing, audio: &[u8], stream_id: i64, reference_message_id: &str) {
+    send_tts_open(out, stream_id, reference_message_id);
+    send_tts_audio(out, stream_id, audio);
 }
 
 fn send_tts_close(out: &Outgoing, stream_id: i64) {
