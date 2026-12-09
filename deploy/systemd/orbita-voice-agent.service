@@ -9,6 +9,9 @@ Environment=LLM_MODEL=inkling-2-mini-custom-inkling-sq10
 Environment=AGENT_MAX_TOKENS=96
 Environment=AGENT_TEMPERATURE=0.6
 Environment=AGENT_ENABLE_THINKING=false
+# Last N exchanges per session; forget a session after 5 minutes idle.
+Environment=AGENT_HISTORY_TURNS=4
+Environment=AGENT_HISTORY_IDLE_SECS=300
 ExecStart=/usr/local/bin/orbita-voice-agent serve --host 0.0.0.0 --port 8083
 Restart=on-failure
 RestartSec=5

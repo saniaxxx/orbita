@@ -793,7 +793,7 @@ async fn intents_are_never_streamed() {
 }
 
 #[tokio::test]
-async fn a_closing_question_keeps_the_dialog_open_for_the_answer() {
+async fn a_closing_question_does_not_keep_the_dialog_open() {
     let core = Arc::new(FakeCore::default());
     *core.reply.lock().unwrap() = Some(CoreTurn {
         text: "Жил-был кот. Хочешь ещё сказку?".into(),
@@ -801,33 +801,32 @@ async fn a_closing_question_keeps_the_dialog_open_for_the_answer() {
     });
     let url = serve(core.clone()).await;
     let (mut socket, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
-    let mut replies = Vec::new();
-    for text in ["расскажи сказку", "да, давай"] {
-        let message = json!({"type": "process", "data": {
-            "metadata": {"internal": {"deviceId": "duid-kids"}}, "text": text,
-        }});
-        socket
-            .send(Message::Text(message.to_string().into()))
+    let message = json!({"type": "process", "data": {
+        "metadata": {"internal": {"deviceId": "duid-kids"}}, "text": "расскажи сказку",
+    }});
+    socket
+        .send(Message::Text(message.to_string().into()))
+        .await
+        .unwrap();
+    let reply = loop {
+        let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
             .await
-            .unwrap();
-        let reply = loop {
-            let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
-                .await
-                .expect("adapter reply timeout")
-                .expect("adapter closed the socket")
-                .expect("websocket error");
-            if let Message::Text(text) = message {
-                break serde_json::from_str::<Value>(text.as_str()).unwrap();
-            }
-        };
-        replies.push(reply);
+            .expect("adapter reply timeout")
+            .expect("adapter closed the socket")
+            .expect("websocket error");
+        if let Message::Text(text) = message {
+            break serde_json::from_str::<Value>(text.as_str()).unwrap();
+        }
+    };
+    assert_eq!(reply["data"]["finished"], true);
+    // The station is woken again for the next phrase instead of listening
+    // until its own timeout.
+    assert_eq!(reply["data"]["shouldListen"], false);
+    match tokio::time::timeout(Duration::from_secs(2), socket.next()).await {
+        Ok(None) | Ok(Some(Ok(Message::Close(_)))) => {}
+        other => panic!("expected the adapter to close the turn, got {other:?}"),
     }
-    assert_eq!(replies[0]["data"]["shouldListen"], true);
-    assert_eq!(replies[1]["data"]["finished"], true);
-    // The answer reached the core on the same processor connection.
-    let events = core.events.lock().unwrap();
-    assert_eq!(events.len(), 2);
-    assert_eq!(events[1].text, "да, давай");
+    assert_eq!(core.events.lock().unwrap().len(), 1);
 }
 
 // --- NAS voice control -------------------------------------------------------

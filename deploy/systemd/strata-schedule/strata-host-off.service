@@ -1,0 +1,6 @@
+[Unit]
+Description=Stop the Strata host (night window)
+
+[Service]
+Type=oneshot
+ExecStart=/bin/systemctl stop strata-host.service

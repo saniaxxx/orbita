@@ -20,36 +20,54 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::config::Config;
+use crate::history::History;
 use crate::llm::measure_streaming;
 
+pub struct AppState {
+    config: Config,
+    history: tokio::sync::Mutex<History>,
+}
+
+impl AppState {
+    pub fn new(config: Config) -> Self {
+        let history = History::new(config.history_turns, config.history_idle);
+        Self {
+            config,
+            history: tokio::sync::Mutex::new(history),
+        }
+    }
+}
+
 pub async fn run(config: Config, host: &str, port: u16) -> Result<()> {
-    let state = Arc::new(config);
+    let state = Arc::new(AppState::new(config));
     let app = Router::new()
         .route("/health", get(health))
         .route("/healthz", get(health))
         .route("/turn", post(turn))
         .route("/turn/", post(turn))
-        .with_state(state);
+        .with_state(Arc::clone(&state));
     let listener = tokio::net::TcpListener::bind(format!("{host}:{port}"))
         .await
         .with_context(|| format!("binding {host}:{port}"))?;
     tracing::info!(%host, port, "voice agent listening");
+
     axum::serve(listener, app)
         .await
         .context("serving the voice agent")
 }
 
-async fn health(State(config): State<Arc<Config>>) -> Json<Value> {
+async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({
         "status": "ok",
         "backend": "voice-agent",
-        "model": config.model,
-        "base_url": config.base_url,
+        "model": state.config.model,
+        "base_url": state.config.base_url,
         "stream": true,
+        "history_turns": state.config.history_turns,
     }))
 }
 
-async fn turn(State(config): State<Arc<Config>>, body: Bytes) -> Response {
+async fn turn(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
     let request: Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
         Err(error) => return bad_request(error.to_string()),
@@ -84,12 +102,23 @@ async fn turn(State(config): State<Arc<Config>>, body: Bytes) -> Response {
         }
     });
 
+    let history = {
+        let mut history = state.history.lock().await;
+        history.pairs(&session_key, Instant::now())
+    };
+
     tokio::spawn(async move {
-        let result = measure_streaming(&config, &text, &delta_tx).await;
+        let result = measure_streaming(&state.config, &text, &history, &delta_tx).await;
         drop(delta_tx);
         let _ = forwarder.await;
         let line = match result {
             Ok(measurement) => {
+                state.history.lock().await.record(
+                    &session_key,
+                    &text,
+                    &measurement.text,
+                    Instant::now(),
+                );
                 let done =
                     json!({"type": "done", "text": measurement.text, "session_id": session_key})
                         .to_string();

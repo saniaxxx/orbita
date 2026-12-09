@@ -6,6 +6,7 @@
 //! run against Qwen on llama.cpp and against a Strata Inkling pack.
 
 pub mod config;
+pub mod history;
 pub mod llm;
 pub mod prompt;
 pub mod serve;

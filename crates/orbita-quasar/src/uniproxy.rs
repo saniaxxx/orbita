@@ -978,12 +978,9 @@ async fn run_turn(
         {
             append_audio(config, out, id, &remainder).await;
         }
-        if let Some(id) = stream_id {
-            send_tts_close(out, id);
-        }
-
         // The finished answer carries the full text, directives and
-        // `shouldListen`; it goes after the audio so it cannot cut playback.
+        // `shouldListen`; it must reach the station before the stream close,
+        // otherwise the turn is already over and the mic stays shut.
         let mut directives: Vec<TDirective> = answer
             .directives
             .iter()
@@ -991,6 +988,9 @@ async fn run_turn(
             .collect();
         directives.push(directives::tts_play_placeholder(None));
         send_alice_response(out, &answer.text, &directives, answer.should_listen, &refs);
+        if let Some(id) = stream_id {
+            send_tts_close(out, id);
+        }
         tracing::info!(
             elapsed_ms = started.elapsed().as_millis(),
             parts = answer.parts.len(),

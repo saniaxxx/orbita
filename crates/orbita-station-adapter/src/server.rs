@@ -425,7 +425,10 @@ async fn core_turn(
                         directives,
                         route: "core",
                         first_part_ms: Some(*ms),
-                        should_listen: speech::asks(&turn.text),
+                        // A follow-up question would keep the station listening
+                        // until its own timeout; the assistant answers one turn
+                        // at a time and the next phrase starts with the wake word.
+                        should_listen: false,
                     }
                 }
                 None => {
@@ -436,7 +439,7 @@ async fn core_turn(
                         text
                     };
                     TurnResult {
-                        should_listen: speech::asks(&text),
+                        should_listen: false,
                         text,
                         directives,
                         route: "core",

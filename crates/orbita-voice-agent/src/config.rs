@@ -11,6 +11,10 @@ pub struct Config {
     pub temperature: f32,
     pub system_prompt: String,
     pub enable_thinking: bool,
+    /// How many past exchanges a session keeps; 0 disables history.
+    pub history_turns: usize,
+    /// Sessions idle longer than this forget their history.
+    pub history_idle: std::time::Duration,
 }
 
 impl Config {
@@ -40,6 +44,9 @@ impl Config {
                 .as_deref(),
             Some("1" | "true" | "yes" | "on")
         );
+        let history_turns = env_number("AGENT_HISTORY_TURNS", 4)?;
+        let history_idle =
+            std::time::Duration::from_secs(env_number("AGENT_HISTORY_IDLE_SECS", 300)?);
         Ok(Self {
             base_url,
             model,
@@ -48,6 +55,8 @@ impl Config {
             temperature,
             system_prompt,
             enable_thinking,
+            history_turns,
+            history_idle,
         })
     }
 
@@ -84,6 +93,8 @@ mod tests {
             temperature: 0.0,
             system_prompt: String::new(),
             enable_thinking: false,
+            history_turns: 0,
+            history_idle: std::time::Duration::from_secs(300),
         };
         assert_eq!(
             config.chat_url(),

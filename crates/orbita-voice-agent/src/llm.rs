@@ -29,27 +29,34 @@ struct StreamState {
 /// One streamed chat completion. Measures from request start to the first
 /// content delta, then to the end of the stream.
 pub async fn measure_once(config: &Config, text: &str) -> Result<Measurement> {
-    measure_with(config, text, None).await
+    measure_with(config, text, &[], None).await
 }
 
 /// Same as [`measure_once`], forwarding every content delta to `deltas` as it
-/// arrives so the caller can speak before the answer is complete.
+/// arrives so the caller can speak before the answer is complete. `history`
+/// holds the earlier (user, assistant) pairs of the session.
 pub async fn measure_streaming(
     config: &Config,
     text: &str,
+    history: &[(String, String)],
     deltas: &mpsc::UnboundedSender<String>,
 ) -> Result<Measurement> {
-    measure_with(config, text, Some(deltas)).await
+    measure_with(config, text, history, Some(deltas)).await
 }
 
 async fn measure_with(
     config: &Config,
     text: &str,
+    history: &[(String, String)],
     deltas: Option<&mpsc::UnboundedSender<String>>,
 ) -> Result<Measurement> {
     let mut messages = Vec::new();
     if !config.system_prompt.trim().is_empty() {
         messages.push(json!({"role": "system", "content": config.system_prompt}));
+    }
+    for (user, assistant) in history {
+        messages.push(json!({"role": "user", "content": user}));
+        messages.push(json!({"role": "assistant", "content": assistant}));
     }
     messages.push(json!({"role": "user", "content": text}));
     let body = json!({
@@ -57,6 +64,9 @@ async fn measure_with(
         "messages": messages,
         "max_tokens": config.max_tokens,
         "temperature": config.temperature,
+        // The model appends an offer to continue; stop before it instead of
+        // hitting max_tokens mid-word.
+        "stop": ["\n\n", "Если хочешь", "Если нужно"],
         "stream": true,
         "stream_options": {"include_usage": true},
         "chat_template_kwargs": {"enable_thinking": config.enable_thinking},
