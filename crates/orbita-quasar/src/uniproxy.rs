@@ -978,16 +978,10 @@ async fn run_turn(
         {
             append_audio(config, out, id, &remainder).await;
         }
-        // The finished answer carries the full text, directives and
-        // `shouldListen`; it must reach the station before the stream close,
-        // otherwise the turn is already over and the mic stays shut.
-        let mut directives: Vec<TDirective> = answer
-            .directives
-            .iter()
-            .filter_map(|call| directives::convert(call, context))
-            .collect();
-        directives.push(directives::tts_play_placeholder(None));
-        send_alice_response(out, &answer.text, &directives, answer.should_listen, &refs);
+        // One `AliceResponse` per turn: the early one already carried the
+        // answer and `shouldListen`. A second response makes the station keep
+        // the dialog open (the LED stays in listening mode), so the finished
+        // text is not sent separately; all audio shares one stream.
         if let Some(id) = stream_id {
             send_tts_close(out, id);
         }

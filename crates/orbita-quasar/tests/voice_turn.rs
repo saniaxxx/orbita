@@ -549,13 +549,14 @@ async fn replays_the_recorded_voice_fixture() {
         }
     }
     let alice = alice.expect("AliceResponse for the recorded voice vector");
+    // One response per turn; it carries the first part.
     assert_eq!(
         alice
             .voice_response
             .as_ref()
             .and_then(|voice| voice.output_speech.as_ref())
             .and_then(|speech| speech.text.as_deref()),
-        Some("Готово. Всё сделано.")
+        Some("Готово.")
     );
     assert_eq!(closes, [1025]);
     assert_eq!(
@@ -626,18 +627,18 @@ async fn voice_turn_end_to_end() {
     );
 
     let alice = alice.expect("AliceResponse");
+    // One response per turn: it carries the first part; the finished text is
+    // not sent as a second response (that kept the station listening).
     assert_eq!(
         alice
             .voice_response
             .as_ref()
             .and_then(|voice| voice.output_speech.as_ref())
             .and_then(|speech| speech.text.as_deref()),
-        Some("Готово. Всё сделано.")
+        Some("Готово.")
     );
     let names = directive_names(&alice);
-    assert!(names.iter().any(|name| name == "sound_set_level"));
-    assert!(names.iter().any(|name| name == "tts_play_placeholder"));
-    assert!(!names.iter().any(|name| name == "unknown_thing"));
+    assert_eq!(names, ["tts_play_placeholder"]);
 
     // The adapter sent two parts: "Готово." and "Всё сделано." — one stream.
     assert_eq!(tts_streams, [Some(1025)]);
@@ -714,7 +715,7 @@ async fn text_volume_command_is_a_directive() {
 }
 
 #[tokio::test]
-async fn should_listen_is_forwarded() {
+async fn a_streamed_answer_does_not_keep_the_dialog_open() {
     let harness = Harness::start().await;
     harness
         .processor
@@ -725,31 +726,30 @@ async fn should_listen_is_forwarded() {
     send_aapi(&mut socket, voice_input(42, "listen-request")).await;
     send_audio(&mut socket, 42).await;
 
-    // A streamed answer opens with a partial response (`shouldListen` is not
-    // known yet); the finished one follows the single stream close.
+    // One response per turn: the early one closes the dialog even when the
+    // processor would keep listening. A second response left the station's
+    // LED in listening mode.
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut alice = None;
+    let mut responses = 0;
     while Instant::now() < deadline {
         match next_received(&mut socket, Duration::from_millis(500)).await {
-            Some(Received::Alice(response)) => alice = Some(*response),
-            Some(Received::Close(_)) => {
-                if let Some(Received::Alice(response)) =
-                    next_received(&mut socket, Duration::from_millis(500)).await
-                {
-                    alice = Some(*response);
-                }
-                break;
+            Some(Received::Alice(response)) => {
+                responses += 1;
+                alice = Some(*response);
             }
+            Some(Received::Close(_)) => break,
             Some(Received::Other) | None => {}
             Some(_) => {}
         }
     }
+    assert_eq!(responses, 1, "one AliceResponse per turn");
     assert!(
-        alice
+        !alice
             .as_ref()
             .and_then(|alice| alice.voice_response.as_ref())
             .is_some_and(|voice| voice.should_listen),
-        "shouldListen from the processor must reach the station"
+        "the station must not stay in listening mode"
     );
 }
 
