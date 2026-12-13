@@ -87,6 +87,10 @@ Telegram (`TELEGRAM_BOT_TOKEN`). Доставка at-most-once.
   «в зале», комната, левая/правая; «на N %», «стоп».
 - **ТВ:** TCL Remote v2 (POWER игнорируется → SLEEP/WAKEUP), Sber ADB.
   `power`/`volume` возвращают `{ok,message}`; успех только при `ok=true`.
+  Недоступный телевизор укладывается в бюджет хода: connect/TLS/handshake —
+  300/500/800 мс, WoL-повторы — секунды, а MCP-клиент не повторяет вызов
+  после таймаута (повторный `power` уводил ход за 25 с процессорного
+  таймаута quasar — журнал 12.12).
 - **NAS:** TCP-статус Proxmox `:8006`, WoL, подтверждаемый SSH-poweroff
   (TTL 30 с, `session_key`).
 

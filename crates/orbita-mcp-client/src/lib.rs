@@ -1,8 +1,10 @@
 //! Minimal MCP client for orbita services.
 //!
 //! One long-lived streamable-HTTP session, tool calls by name, bearer token
-//! from configuration. Reconnects once when a call fails, so a restarted
-//! server does not need an adapter restart. Tool results are expected to be
+//! from configuration. Reconnects once when a call fails fast, so a restarted
+//! server does not need an adapter restart. A call that times out is never
+//! repeated: the server may still be running it, and a second attempt would
+//! duplicate the action and double the wait. Tool results are expected to be
 //! JSON text (that is what the orbita MCP servers return); a non-JSON text
 //! result is an error, not a silently empty value.
 
@@ -21,6 +23,13 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 
 type Session = RunningService<RoleClient, ()>;
+
+/// Outcome of one attempt: the call itself finished (with or without an
+/// error), or the attempt deadline passed while it was still running.
+enum Attempt<T> {
+    Done(Result<T>),
+    TimedOut,
+}
 
 pub struct McpClient {
     uri: String,
@@ -53,19 +62,30 @@ impl McpClient {
         }
         let current = session.as_ref().expect("connected above");
         match self
-            .timeout(tool, call_with(current, tool, &arguments))
+            .attempt(tool, call_with(current, tool, &arguments))
             .await
         {
-            Ok(value) => Ok(value),
-            Err(error) => {
+            Attempt::Done(Ok(value)) => Ok(value),
+            Attempt::Done(Err(error)) => {
                 tracing::warn!(%error, tool, "mcp call failed; reconnecting");
                 *session = None;
                 let fresh = self.connect().await?;
-                let value = self
-                    .timeout(tool, call_with(&fresh, tool, &arguments))
-                    .await?;
+                let value = match self
+                    .attempt(tool, call_with(&fresh, tool, &arguments))
+                    .await
+                {
+                    Attempt::Done(result) => result?,
+                    Attempt::TimedOut => return Err(self.timeout_error(tool)),
+                };
                 *session = Some(fresh);
                 Ok(value)
+            }
+            Attempt::TimedOut => {
+                // Do not repeat the call: the server may still be running it,
+                // and the retry would double the wait past the caller's
+                // deadline. Drop the session so the next call reconnects.
+                *session = None;
+                Err(self.timeout_error(tool))
             }
         }
     }
@@ -78,27 +98,43 @@ impl McpClient {
         }
         let current = session.as_ref().expect("connected above");
         match self
-            .timeout(tool, call_text_with(current, tool, &arguments))
+            .attempt(tool, call_text_with(current, tool, &arguments))
             .await
         {
-            Ok(value) => Ok(value),
-            Err(error) => {
+            Attempt::Done(Ok(value)) => Ok(value),
+            Attempt::Done(Err(error)) => {
                 tracing::warn!(%error, tool, "mcp text call failed; reconnecting");
                 *session = None;
                 let fresh = self.connect().await?;
-                let value = self
-                    .timeout(tool, call_text_with(&fresh, tool, &arguments))
-                    .await?;
+                let value = match self
+                    .attempt(tool, call_text_with(&fresh, tool, &arguments))
+                    .await
+                {
+                    Attempt::Done(result) => result?,
+                    Attempt::TimedOut => return Err(self.timeout_error(tool)),
+                };
                 *session = Some(fresh);
                 Ok(value)
+            }
+            Attempt::TimedOut => {
+                *session = None;
+                Err(self.timeout_error(tool))
             }
         }
     }
 
-    async fn timeout<T>(&self, tool: &str, call: impl Future<Output = Result<T>>) -> Result<T> {
-        tokio::time::timeout(self.call_timeout, call)
-            .await
-            .map_err(|_| anyhow!("tool {tool} timed out after {:?}", self.call_timeout))?
+    async fn attempt<T>(&self, tool: &str, call: impl Future<Output = Result<T>>) -> Attempt<T> {
+        match tokio::time::timeout(self.call_timeout, call).await {
+            Ok(result) => Attempt::Done(result),
+            Err(_) => {
+                tracing::warn!(tool, timeout = ?self.call_timeout, "mcp call timed out; not retrying");
+                Attempt::TimedOut
+            }
+        }
+    }
+
+    fn timeout_error(&self, tool: &str) -> anyhow::Error {
+        anyhow!("tool {tool} timed out after {:?}", self.call_timeout)
     }
 
     async fn connect(&self) -> Result<Session> {

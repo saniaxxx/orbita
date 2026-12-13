@@ -30,6 +30,17 @@ use crate::proto::{
     RemoteSetVolumeLevel,
 };
 
+// The TV is on the local network, so a reachable set answers in tens of
+// milliseconds. Anything slower means it is off or off the network: waiting
+// seconds only keeps the station turn open. The first port used 3/5/6 s.
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
+const TLS_TIMEOUT: Duration = Duration::from_millis(500);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(800);
+/// TCL reports the standby transition later than four seconds (deef9a5), and a
+/// shorter window produced a false "не удалось". This waits for the TV itself,
+/// not for the network, so it keeps its own budget.
+const POWER_CONFIRM_TIMEOUT: Duration = Duration::from_secs(6);
+
 pub struct TvLink {
     stream: tokio_rustls::client::TlsStream<TcpStream>,
     state: TvState,
@@ -111,7 +122,7 @@ impl TvLink {
             .ok_or_else(|| format!("у телевизора {} нет key", device.id))?;
         let tls = tls_config(cert, key)?;
         let address = (device.host.as_str(), device.api_port);
-        let tcp = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(address))
+        let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(address))
             .await
             .map_err(|_| format!("таймаут подключения к {}", device.host))?
             .map_err(|error| format!("подключение к {}: {error}", device.host))?;
@@ -119,11 +130,10 @@ impl TvLink {
         let connector = TlsConnector::from(Arc::new(tls));
         let server_name =
             ServerName::try_from("androidtv.invalid").map_err(|error| error.to_string())?;
-        let stream =
-            tokio::time::timeout(Duration::from_secs(5), connector.connect(server_name, tcp))
-                .await
-                .map_err(|_| format!("таймаут TLS с {}", device.host))?
-                .map_err(|error| format!("TLS с {}: {error}", device.host))?;
+        let stream = tokio::time::timeout(TLS_TIMEOUT, connector.connect(server_name, tcp))
+            .await
+            .map_err(|_| format!("таймаут TLS с {}", device.host))?
+            .map_err(|error| format!("TLS с {}: {error}", device.host))?;
         Ok(Self {
             stream,
             state: TvState::default(),
@@ -132,7 +142,7 @@ impl TvLink {
     }
 
     async fn handshake(&mut self) -> Result<(), String> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        let deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
         loop {
             let message = tokio::time::timeout_at(deadline, self.read_message())
                 .await
@@ -303,7 +313,7 @@ impl TvLink {
             return Ok(self.state());
         }
         self.send_power_key(KEYCODE_POWER).await?;
-        if let Some(state) = self.wait_for_power(on, Duration::from_secs(6)).await? {
+        if let Some(state) = self.wait_for_power(on, POWER_CONFIRM_TIMEOUT).await? {
             return Ok(state);
         }
         // Some TVs ignore KEYCODE_POWER over Remote v2 while volume still
@@ -314,7 +324,7 @@ impl TvLink {
             "TV ignored KEYCODE_POWER; trying the explicit power key"
         );
         self.send_power_key(fallback).await?;
-        if let Some(state) = self.wait_for_power(on, Duration::from_secs(6)).await? {
+        if let Some(state) = self.wait_for_power(on, POWER_CONFIRM_TIMEOUT).await? {
             return Ok(state);
         }
         Ok(self.state())

@@ -963,7 +963,7 @@ async fn tv_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Optio
         Err(error) => {
             warn!(error = format!("{error:#}"), "TV fast path failed");
             Some(TurnResult {
-                text: "Не получилось.".to_owned(),
+                text: tv_failure_text(&intent, &format!("{error:#}")),
                 directives: Vec::new(),
                 route: "tv_error",
                 first_part_ms: None,
