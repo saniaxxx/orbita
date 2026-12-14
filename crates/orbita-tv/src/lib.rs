@@ -600,6 +600,12 @@ async fn current_power(link: &mut TvLink) -> Result<Option<bool>, String> {
     Ok(link.state().is_on)
 }
 
+/// Wake-on-LAN gets a short window inside a station turn: a set that is fully
+/// off needs seconds to boot, but the old 4×2 s plus connect attempts held the
+/// turn for 8–16 s (journal 12.12).
+const WAKE_BUDGET: Duration = Duration::from_secs(2);
+const WAKE_POLL: Duration = Duration::from_millis(250);
+
 async fn open_with_wake(device: &TvDevice) -> Result<TvLink, String> {
     match TvLink::open(device).await {
         Ok(link) => Ok(link),
@@ -608,9 +614,11 @@ async fn open_with_wake(device: &TvDevice) -> Result<TvLink, String> {
                 return Err(error);
             };
             protocol::wake_on_lan(mac, &device.host, device.broadcast.as_deref())?;
-            for _ in 0..4 {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                if let Ok(link) = TvLink::open(device).await {
+            let deadline = tokio::time::Instant::now() + WAKE_BUDGET;
+            while tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(WAKE_POLL).await;
+                if let Ok(Ok(link)) = tokio::time::timeout_at(deadline, TvLink::open(device)).await
+                {
                     return Ok(link);
                 }
             }

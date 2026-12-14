@@ -9,13 +9,23 @@ use std::{net::UdpSocket, time::Duration};
 
 use regex::Regex;
 use roxmltree::Document;
-use tokio::{process::Command, time::sleep};
+use tokio::{
+    process::Command,
+    time::{Instant, sleep},
+};
 
 use crate::config::TvDevice;
 
 const VK_PACKAGE: &str = "com.vk.tv";
 const VK_ACTIVITY: &str = "com.vk.tv/.presentation.base.TvMainActivity";
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// ADB over the local network answers in well under a second; the old 30 s
+/// held a station turn long after the set was unreachable.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
+/// Wake-up budget for a set that answers only after Wake-on-LAN.
+const WAKE_BUDGET: Duration = Duration::from_secs(3);
+const POLL: Duration = Duration::from_millis(250);
+/// How long the panel may take to report a keyevent; polling returns earlier.
+const POWER_BUDGET: Duration = Duration::from_secs(2);
 
 const KEYS: &[(&str, i32)] = &[
     ("home", 3),
@@ -128,18 +138,38 @@ impl Adb {
             .map(|value| value.as_str() == "Awake")
     }
 
+    /// Poll after a keyevent and return as soon as the panel reports `want`;
+    /// never longer than `POWER_BUDGET`.
+    async fn wait_power(&self, want: bool) -> Option<bool> {
+        let deadline = Instant::now() + POWER_BUDGET;
+        loop {
+            let state = self.power_state().await;
+            if state == Some(want) || Instant::now() >= deadline {
+                return state;
+            }
+            sleep(POLL).await;
+        }
+    }
+
     async fn ensure_on(&self) -> Result<(), String> {
         match self.power_state().await {
             Some(true) => return Ok(()),
             Some(false) => {
                 self.shell(&["input", "keyevent", "224"]).await?;
-                sleep(Duration::from_secs(2)).await;
+                if self.wait_power(true).await == Some(true) {
+                    return Ok(());
+                }
             }
             None => {
                 if self.wake_on_lan() {
-                    for _ in 0..30 {
-                        sleep(Duration::from_secs(1)).await;
-                        if self.connect().await.is_ok() && self.power_state().await.is_some() {
+                    let deadline = Instant::now() + WAKE_BUDGET;
+                    while Instant::now() < deadline {
+                        sleep(POLL).await;
+                        let attempt = async {
+                            self.connect().await?;
+                            Ok::<bool, String>(self.power_state().await == Some(true))
+                        };
+                        if let Ok(Ok(true)) = tokio::time::timeout_at(deadline, attempt).await {
                             break;
                         }
                     }
@@ -204,10 +234,9 @@ impl Adb {
             return Err("не удалось подключиться к TV по ADB".to_owned());
         }
         self.shell(&["input", "keyevent", "223"]).await?;
-        sleep(Duration::from_secs(2)).await;
         // A keyevent can be accepted while the panel stays awake. Returning Ok
         // here used to make the adapter speak «Выключено.» over a working TV.
-        if self.power_state().await == Some(true) {
+        if self.wait_power(false).await == Some(true) {
             return Err("TV не выключился: остался в Awake".to_owned());
         }
         Ok("TV: выключен".to_owned())
