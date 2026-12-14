@@ -450,6 +450,9 @@ impl StreamingVadBuffer {
     pub fn clear_accumulated_audio(&mut self) {
         self.accumulated_voice_audio.clear();
         self.voice_segments.clear();
+        // The next phrase must not measure its silence gap from the end of the
+        // previous utterance.
+        self.last_voice_segment_end = 0;
         self.recent_silence_gap_ms = 0.0;
         self.peak_segment_rms = 0.0;
     }

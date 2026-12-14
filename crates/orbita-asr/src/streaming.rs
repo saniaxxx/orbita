@@ -409,4 +409,56 @@ mod tests {
         )));
         assert!(matches!(events.last(), Some(AsrEvent::Done)));
     }
+
+    struct RangesVad {
+        frame: usize,
+        speech: Vec<(usize, usize)>,
+    }
+
+    impl VadDetector for RangesVad {
+        fn process(&mut self, _frame: &[i16]) -> (f32, bool) {
+            let speech = self
+                .speech
+                .iter()
+                .any(|&(from, to)| self.frame >= from && self.frame < to);
+            self.frame += 1;
+            (if speech { 1.0 } else { 0.0 }, speech)
+        }
+    }
+
+    #[tokio::test]
+    async fn second_phrase_does_not_end_on_its_first_chunk_after_reset() {
+        // Chunk 1 (frames 0..32) holds 16 speech frames; chunk 2 is a long
+        // silence that ends the utterance; chunk 3 (frames 64..96) starts the
+        // next phrase and is entirely speech.
+        let mut session = StreamingAsrSession::new(
+            config(),
+            Arc::new(FakeRecognizer::new("тест")),
+            Box::new(RangesVad {
+                frame: 0,
+                speech: vec![(0, 16), (64, 96)],
+            }),
+        );
+        let first = session.add_audio(&speech()).await;
+        assert!(
+            first.is_empty(),
+            "no final inside the first phrase: {first:?}"
+        );
+        let pause = session.add_audio(&silence()).await;
+        assert!(
+            pause.iter().any(|event| matches!(
+                event,
+                AsrEvent::Transcript(TranscriptEvent {
+                    end_of_utt: true,
+                    ..
+                })
+            )),
+            "the pause must end the first phrase: {pause:?}"
+        );
+        let second = session.add_audio(&speech()).await;
+        assert!(
+            second.is_empty(),
+            "the second phrase must not end on its first chunk: {second:?}"
+        );
+    }
 }
