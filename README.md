@@ -1,14 +1,14 @@
 # orbita
 
 Домашний агент на Proxmox: Яндекс Станция, локальная модель
-Nemotron-3.5-Bolt-E4B-Heretic (llama.cpp, GGUF UD-Q5_K_XL), Wiren Board,
+Nemotron-3.5-Bolt-E4B-Heretic (llama.cpp, GGUF UD-Q8_K_XL), Wiren Board,
 телевизоры и веб-панель.
 Всё своё — Rust; внешние — llama.cpp, NPM и ffmpeg.
 
 ## Что уже работает
 
 - **Станция** → Rust-quasar (`:31120`) → `orbita-station-adapter` (`:8081`) →
-  `orbita-voice-agent` (CT113 `:8083`) → llama.cpp (`:8091`, Nemotron UD-Q5_K_XL на P4).
+  `orbita-voice-agent` (CT113 `:8083`) → llama.cpp (`:8091`, Nemotron UD-Q8_K_XL на P4).
 - **ASR** — Rust `orbita-asr`, GigaAM-v4 e2e int8 + TEN VAD, CPU/ORT, `:8006`.
 - **TTS** — Rust `alisa-rs-cpu`, Piper/ONNX CPU, Ogg Opus 48 кГц, `:9172`.
 - **Дом** — Wiren Board через MQTT и `orbita-home-mcp` (`:8897`); быстрые
@@ -26,7 +26,7 @@ PVE `192.168.250.10`, Tesla P4 8 ГБ.
 | CT | Имя | IP | Роль |
 |---|---|---|---|
 | 111 | `orbita-rust` | `.105` | ASR, TTS, adapter, quasar, home-MCP, TV, search |
-| 113 | `orbita-llm` | `.114` | llama.cpp Nemotron-3.5-Bolt-E4B-Heretic UD-Q5_K_XL, voice-agent, P4 |
+| 113 | `orbita-llm` | `.114` | llama.cpp Nemotron-3.5-Bolt-E4B-Heretic UD-Q8_K_XL, voice-agent, P4 |
 | 103 | `nginxproxymanager` | `.149` | TLS/SNI и reverse proxy для доменов станции |
 
 Станция — `192.168.250.112`; Wiren Board — `.110`; TCL — `.109`;

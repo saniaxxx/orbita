@@ -1,5 +1,5 @@
 [Unit]
-Description=Nemotron-3.5-Bolt-E4B-Heretic via llama.cpp (GGUF UD-Q5_K_XL)
+Description=Local LLM via llama.cpp (model and context: /etc/orbita/llm.env)
 After=network-online.target
 Wants=network-online.target
 
@@ -8,8 +8,13 @@ Type=simple
 # CUDA 12.8 prebuilt b12977 under /opt/llama; cudart/cublas 12.9 are
 # in /usr/local/lib. Model file lives on the PVE host in
 # /srv/models and is bind-mounted read-only to /root/models.
+EnvironmentFile=/etc/orbita/llm.env
 Environment=LD_LIBRARY_PATH=/opt/llama/llama-b12977:/usr/local/lib
-ExecStart=/opt/llama/llama-b12977/llama-server -m /root/models/Nemotron-3.5-Bolt-E4B-Heretic-UD-Q5_K_XL.gguf --alias Nemotron-3.5-Bolt-E4B-Heretic --host 127.0.0.1 --port 8091 -ngl 99 -c 4096 -fa on --jinja --temp 0.6 --top-p 0.95 --parallel 1
+ExecStart=/opt/llama/llama-b12977/llama-server -m /root/models/${LLM_MODEL_FILE} --alias ${LLM_MODEL} --host 127.0.0.1 --port 8091 -ngl 99 -c ${LLM_CTX_SIZE} --cache-ram ${LLM_CACHE_RAM_MIB} --ctx-checkpoints 8 -fa on --jinja --temp 0.6 --top-p 0.95 --parallel 1
+# The first request after a start is slow (graph warm-up); spend it here, not
+# on the first phrase. curl retries while the model is loading (503).
+ExecStartPost=-/bin/curl -sS -f -o /dev/null --max-time 60 --retry 90 --retry-delay 1 --retry-connrefused --retry-max-time 120 -H "Content-Type: application/json" -d '{"messages":[{"role":"user","content":"ping"}],"max_tokens":8,"chat_template_kwargs":{"enable_thinking":false}}' http://127.0.0.1:8091/v1/chat/completions
+TimeoutStartSec=200
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=60

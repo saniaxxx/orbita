@@ -9,7 +9,7 @@ PVE `192.168.250.10` (PVE 9.1.2, i3-7350K, 15 GiB), Tesla P4 8 ГБ на хос�
 | CT | Имя | IP | Роль |
 |---|---|---|---|
 | 111 | `orbita-rust` | `.105` | quasar :31120/:31121, ASR :8006, TTS :9172, adapter :8081, home-MCP :8897, TV :8898, search :8899, DDG :8888 |
-| 113 | `orbita-llm` | `.114` | llama.cpp :8091 (`llama-server.service`), Nemotron-3.5-Bolt-E4B-Heretic UD-Q5_K_XL, `orbita-voice-agent` :8083, P4 |
+| 113 | `orbita-llm` | `.114` | llama.cpp :8091 (`llama-server.service`), Nemotron-3.5-Bolt-E4B-Heretic UD-Q8_K_XL, `orbita-voice-agent` :8083, P4 |
 | 103 | `nginxproxymanager` | `.149` | TLS/SNI и reverse proxy доменов станции |
 
 Станция — `.112`; Wiren Board — `.110`; TCL — `.109`; Sber — `.111`.
@@ -23,39 +23,46 @@ PVE `192.168.250.10` (PVE 9.1.2, i3-7350K, 15 GiB), Tesla P4 8 ГБ на хос�
 станция .112 → NPM .149 → Rust-quasar .105:31120
   → orbita-station-adapter .105:8081
   → orbita-voice-agent .114:8083
-  → llama.cpp .114:8091 (Nemotron UD-Q5_K_XL, P4, только localhost CT113)
+  → llama.cpp .114:8091 (Nemotron UD-Q8_K_XL, P4, только localhost CT113)
   → Rust TTS .105:9172 (Ogg Opus 48 кГц) → станция
 ```
 
 - ASR: Rust `orbita-asr`, GigaAM-v4 e2e int8 + TEN VAD, CPU/ORT, `:8006`.
 - TTS: Rust `alisa-rs-cpu`, Piper/ONNX CPU, голос `ru_RU-alisa-medium`,
   `:9172`, только Ogg Opus 48 кГц.
-- Nemotron: GGUF UD-Q5_K_XL (5,8 ГБ) в llama.cpp b12977 (CUDA 12.8 prebuilt),
-  1 слот, контекст 4096, FlashAttention on, `enable_thinking=false`.
-  Файл модели лежит на хосте PVE в `/srv/models`, в CT113 примонтирован
-  read-only bind-mount'ом в `/root/models`. Замер на P4 (14.12.2026,
-  `llama-bench` pp512/tg128): prefill ~1025 tok/s, decode ~31 tok/s,
-  VRAM 4,1 ГБ (`nvidia-smi`); TTFT первый запрос экземпляра ~6,5 с, тёплый ~0,1–0,8 с.
-  Предыдущий вариант Nanbeige Q8_0 (файл остался на хосте) — откат сменой
-  `-m` в юните; Q6_K был удалён с хоста 14.12.2026.
+- Nemotron: GGUF UD-Q8_K_XL (7,6 ГиБ, `grumd0/Nemotron-3.5-Bolt-E4B-Heretic-GGUF`,
+  SHA-256 сверен) в llama.cpp b12977 (CUDA 12.8 prebuilt), 1 слот, контекст
+  65536, `enable_thinking=false`, `--cache-ram 512`, 8 checkpoints. Настройки —
+  `/etc/orbita/llm.env` (копия `deploy/env/llm.env`). Модели лежат на хосте PVE
+  в `/srv/models`, в CT113 — read-only bind-mount `/root/models`.
+- Замер на P4 (14.12.2026, запросы к серверу в CT113): VRAM 6,4 из 8 ГБ, decode
+  26 tok/s (Q5 — 31), на 51k контекста — 20. Чтение без кеша: 3,7k токенов —
+  3 с, 15k — ~17 с, 51k — ~2 мин; следующий ход по кешу — 0,2 с. Факт из начала
+  51k-контекста найден верно.
+- Сравнение квантов (14.12.2026, контекст 65536, таблица per-layer embeddings в
+  RAM): Q5 — 5,0 ГБ и 30 tok/s, Q6 — 6,2 ГБ и 26, Q8 — 6,4 ГБ и 26. Перенос
+  таблицы в VRAM скорости не даёт: Q5 — 6,9 ГБ и те же 30 tok/s; Q6 влезает
+  лишь с 49k (свободно 8 МБ), Q8 — с 1k. Качество ответов не сравнивали.
 - Voice agent: системный промпт ~190 токенов (стиль, дети, запрет выдуманных
   действий), `AGENT_RAW_TEXT=1`, NDJSON `/turn`; `delta`-строки идут по мере
   генерации. История — до 4 пар на сессию, сброс после 5 минут простоя
   (`AGENT_HISTORY_TURNS`, `AGENT_HISTORY_IDLE_SECS`).
 - Кеш llama.cpp (prompt cache слота) переиспользует статический префикс
   системного промта: повторный ход с тем же префиксом даёт TTFT ~0,1 с.
-  Первый запрос после рестарта сервера платит прогрев графа (Nemotron
-  ~6,5 с, Nanbeige ~2,9 с); второй запрос с другим текстом — уже ~0,1–0,8 с.
+  После рестарта `ExecStartPost` прогревает граф; первая настоящая фраза всё
+  ещё ждёт ~4 с (без прогрева было ~8 с).
 - `STREAM_REPLIES=true`: адаптер режет ответ по любому знаку препинания,
   как только в части набралось `STREAM_MIN_CHARS` (25, env); quasar
   синтезирует части в **один** TTS-поток и шлёт **один** `AliceResponse`
   (ранний, `shouldListen=false`). Второй финальный ответ оставлял станцию
   в режиме прослушивания до кнопки «стоп» — поэтому не отправляется.
   Замер: первый кусок 2,57 с (было 7,1 с при резке по точке).
-- llama-server — systemd `llama-server.service` в CT113 (enabled), модель
-  грузится за ~25 с. Слушает только `127.0.0.1:8091` внутри CT113;
-  voice-agent ходит локально. Расписания питания нет — модель
-  работает круглосуточно.
+- llama-server — systemd `llama-server.service` в CT113 (enabled), старт с
+  прогревом ~70 с. Слушает только `127.0.0.1:8091` внутри CT113; voice-agent
+  ходит локально. Расписания питания нет — модель работает круглосуточно.
+- Журнал хода — `journalctl -u orbita-quasar` на CT111: `turn started`
+  (вопрос), `audio sent` (байты, `audio_ms`), `spoken text`, `full answer`.
+  Тексты пишутся только на уровне debug (`60-debug.conf`).
 
 ## 3. Маршрутизация адаптера
 
@@ -146,6 +153,8 @@ Telegram (`TELEGRAM_BOT_TOKEN`). Доставка at-most-once.
   (17+25) в одном замере посчитал неверно. Детям — только короткие диалоги
   под контролем системного промта.
 - История диалога живёт только в памяти агента: рестарт её сбрасывает.
+- Агент хранит лишь первые 4 пары реплик, новые сверх них не запоминает:
+  контекст 65536 пока не используется. Решение — компакт истории (план).
 - Telegram/mobile/web и Wyoming не подключены.
 
 ## 9. Проверки и откат
@@ -174,7 +183,8 @@ ssh root@192.168.250.10 'pct exec 113 -- curl -sS http://127.0.0.1:8083/health'
 ssh root@192.168.250.10 'pct exec 113 -- curl -sS http://127.0.0.1:8091/v1/models'
 ```
 
-Откат модели — внутри CT113: в `llama-server.service` вернуть `-m` на
-`/root/models/Nanbeige4.3-3B-Q8_0.gguf` и `--alias Nanbeige4.3-3B`, в
-`orbita-voice-agent.service` — такой же `LLM_MODEL`, затем
-`systemctl daemon-reload` и рестарт обоих юнитов.
+На хосте хранится только UD-Q8_K_XL. Смена модели: скачать GGUF в
+`/srv/models` на PVE, сверить SHA-256, указать `LLM_MODEL_FILE` в
+`/etc/orbita/llm.env` на CT113 и перезапустить `llama-server` и
+`orbita-voice-agent`. Прежний quasar —
+`/usr/local/bin/orbita-quasar.bak-20261210` на CT111.

@@ -2,7 +2,7 @@
 
 **Статус:** 14.12.2026. Архитектура — `docs/spec.md`, факты — `docs/state.md`.
 
-Ядро — Rust `orbita-voice-agent` + Nemotron-3.5-Bolt-E4B-Heretic (llama.cpp UD-Q5_K_XL) на P4, CT113 `orbita-llm`.
+Ядро — Rust `orbita-voice-agent` + Nemotron-3.5-Bolt-E4B-Heretic (llama.cpp UD-Q8_K_XL) на P4, CT113 `orbita-llm`.
 Станция, Wyoming, Telegram, mobile и web — интерфейсы; детерминированные
 команды идут мимо LLM.
 
@@ -23,8 +23,8 @@
 - Adapter: intent-модель model-only, журнал, deterministic executors,
   нативный планировщик, поиск, NAS, дом, ТВ, шторы.
 - Voice agent на Rust; ядро в llama.cpp (CT113): 13.12.2026 Nanbeige4.3-3B
-  Q8_0 (~20 tok/s), с 14.12.2026 Nemotron-3.5-Bolt-E4B-Heretic UD-Q5_K_XL
-  (~31 tok/s decode, ~1025 tok/s prefill, 4k контекст, prompt cache),
+  Q8_0 (~20 tok/s), с 14.12.2026 Nemotron-3.5-Bolt-E4B-Heretic UD-Q8_K_XL
+  (~26 tok/s decode, контекст 65536, prompt cache, прогрев при старте),
   systemd `llama-server.service`; Strata и CT112 удалены.
 - Стриминг `/turn` → первая фраза станции на 2,4 с вместо 5,7 с; резка по
   пунктуации, один `AliceResponse` на ход (иначе диод станции зависал).
@@ -43,6 +43,7 @@
 - Ретрейн intent-модели по журналу: «потише», свободные таймеры,
   TV-volume на границе confidence.
 - Замер занятого слота и очереди при двух запросах.
+- Учёт заполнения контекста и компакт истории вместо окна в 4 пары.
 - Проверить качество ответов с историей на детских вопросах; при
   необходимости — окно истории больше 4 пар и ретюн промта.
 
@@ -70,7 +71,7 @@
 
 - Voice agent — остановить `orbita-voice-agent`, вернуть прежний
   `AGENT_URL` в drop-in и перезапустить адаптер.
-- LLM в CT113 — вернуть в юнитах прежнюю модель Nanbeige4.3-3B Q8_0
-  (файл лежит на хосте) и перезапустить их; шаги — `docs/state.md` §9.
+- LLM в CT113 — скачать нужный GGUF, указать его в `/etc/orbita/llm.env`
+  и перезапустить юниты; шаги — `docs/state.md` §9.
 - Поиск — снять drop-in DDG и вернуть прежний upstream.
 - Любая фаза без rollback-команды не начинается.

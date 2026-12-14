@@ -121,6 +121,7 @@ fn policy() -> Result<()> {
         "docs/plan.md",
         "docs/state.md",
         "deploy/systemd/orbita-station-adapter.service.d/60-agent.conf",
+        "deploy/env/llm.env",
         "deploy/systemd/llama-server.service",
     ] {
         if !Path::new(required).exists() {

@@ -22,12 +22,15 @@
 - **Общие AI-сервисы:** ASR GigaAM, TTS Piper, intent-модель.
 - **Ядро:** Rust `orbita-voice-agent`; короткий промпт, OpenAI-совместимый
   backend, NDJSON `/turn`.
-- **Модель:** Nemotron-3.5-Bolt-E4B-Heretic GGUF UD-Q5_K_XL в llama.cpp
-  на P4, 1 слот, контекст 4096, FlashAttention on; prompt cache; systemd
-  `llama-server.service` (CT113 `orbita-llm`), слушает только localhost
-  контейнера. Модель лежит на хосте PVE в `/srv/models`, в CT
-  примонтирована read-only в `/root/models`. Замер 14.12.2026:
-  prefill ~1025 tok/s, decode ~31 tok/s, VRAM ~4,0 ГБ.
+- **Модель:** Nemotron-3.5-Bolt-E4B-Heretic GGUF UD-Q8_K_XL в llama.cpp на
+  P4, 1 слот, контекст 65536 (максимум модели), FlashAttention; prompt cache;
+  systemd `llama-server.service` (CT113 `orbita-llm`), слушает только
+  localhost контейнера. Имя, файл модели и контекст задаёт один файл
+  `deploy/env/llm.env` → `/etc/orbita/llm.env`, его читают llama-server и
+  voice agent. Файлы моделей — на хосте PVE в `/srv/models`, в CT read-only.
+  Таблица per-layer embeddings (2,8 ГБ) остаётся в RAM. Замер 14.12.2026:
+  decode ~26 tok/s, VRAM 6,4 ГБ; 51k токенов без кеша читаются ~2 мин,
+  следующий ход по кешу — 0,2 с.
 - **Интерфейсы:** станция/quasar, Wyoming, Telegram/mobile/web.
 
 ## 3. Контракт
@@ -123,8 +126,8 @@
   model-only routing, журнал промахов, ретрейн по журналу.
 - **D-36. Voice agent + локальная модель.** Rust-агент с коротким промптом и
   OpenAI-совместимым backend — llama.cpp в CT113 `orbita-llm` на P4; с
-  14.12.2026 модель Nemotron-3.5-Bolt-E4B-Heretic UD-Q5_K_XL (~31 tok/s,
-  prompt cache, 4k контекст). Strata и её контейнер удалены.
+  14.12.2026 модель Nemotron-3.5-Bolt-E4B-Heretic UD-Q8_K_XL (~26 tok/s,
+  prompt cache, контекст 65536). Strata и её контейнер удалены.
 
 ## 11. Не входит
 
