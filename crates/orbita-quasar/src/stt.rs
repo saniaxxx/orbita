@@ -66,6 +66,8 @@ impl TranscriptEvent {
     }
 }
 
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+
 #[derive(Debug)]
 enum Incoming {
     Event(SttEvent),
@@ -162,6 +164,8 @@ pub async fn run_stt(
             Incoming::Event(SttEvent::Final(text)) => {
                 let _ = events.send(Ok(SttEvent::Final(text)));
                 let _ = events.send(Ok(SttEvent::Ended));
+                // Say goodbye: a dropped socket is a warning in the ASR log.
+                let _ = timeout(CLOSE_TIMEOUT, sink.close()).await;
                 return;
             }
             Incoming::Event(SttEvent::Ended) => {
@@ -217,6 +221,36 @@ fn pcm16_to_le_bytes(pcm: &[i16]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_socket_is_closed_properly_after_the_final() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            socket.next().await.unwrap().unwrap(); // config
+            let last = r#"{"end_of_utt":true,"text":"привет","result_type":"final"}"#;
+            socket.send(WsMessage::Text(last.into())).await.unwrap();
+            socket.next().await
+        });
+        let config = SttConfig {
+            url,
+            connect_timeout: Duration::from_secs(2),
+            final_timeout: Duration::from_secs(2),
+        };
+        let (_audio, audio_rx) = mpsc::unbounded_channel();
+        let (events, mut received) = mpsc::unbounded_channel();
+        run_stt(config, audio_rx, events).await;
+        assert_eq!(
+            received.recv().await,
+            Some(Ok(SttEvent::Final("привет".to_owned())))
+        );
+        assert!(matches!(
+            server.await.unwrap(),
+            Some(Ok(WsMessage::Close(_)))
+        ));
+    }
 
     #[test]
     fn parses_partial_and_final_transcripts() {
