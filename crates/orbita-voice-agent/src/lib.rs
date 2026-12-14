@@ -2,8 +2,8 @@
 //!
 //! Phase 1 is measurement only: one ultra-short system prompt plus the user's
 //! phrase, sent to an OpenAI-compatible backend. It reports prompt tokens,
-//! time to first token, total time and decode speed so the same probe can be
-//! run against Qwen on llama.cpp and against a Strata Inkling pack.
+//! time to first token, total time and decode speed so the same probe can
+//! compare models behind that backend.
 
 pub mod config;
 pub mod history;

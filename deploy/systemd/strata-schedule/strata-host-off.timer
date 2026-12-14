@@ -1,9 +1,0 @@
-[Unit]
-Description=Stop the Strata host at 22:00 Europe/Moscow
-
-[Timer]
-OnCalendar=*-*-* 22:00:00 Europe/Moscow
-Persistent=true
-
-[Install]
-WantedBy=timers.target

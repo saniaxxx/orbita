@@ -1,4 +1,4 @@
-# orbita — состояние на 08.12.2026
+# orbita — состояние на 14.12.2026
 
 Целевая архитектура — `docs/spec.md`, план — `docs/plan.md`.
 
@@ -9,50 +9,53 @@ PVE `192.168.250.10` (PVE 9.1.2, i3-7350K, 15 GiB), Tesla P4 8 ГБ на хос�
 | CT | Имя | IP | Роль |
 |---|---|---|---|
 | 111 | `orbita-rust` | `.105` | quasar :31120/:31121, ASR :8006, TTS :9172, adapter :8081, home-MCP :8897, TV :8898, search :8899, DDG :8888 |
-| 112 | `orbita-strata` | `.108` | Strata host :8091 (`strata-host.service`), Inkling-2-Mini SQ-10, `orbita-voice-agent` :8083, P4 |
+| 113 | `orbita-llm` | `.114` | llama.cpp :8091 (`llama-server.service`), Nemotron-3.5-Bolt-E4B-Heretic UD-Q5_K_XL, `orbita-voice-agent` :8083, P4 |
 | 103 | `nginxproxymanager` | `.149` | TLS/SNI и reverse proxy доменов станции |
 
 Станция — `.112`; Wiren Board — `.110`; TCL — `.109`; Sber — `.111`.
 Старые контейнеры LLM и gateway удалены 08.12.2026 вместе с Qwen-моделью;
-прежний bridge-крейт удалён из workspace.
+прежний bridge-крейт удалён из workspace. Strata и её CT112 удалены
+владельцем; ядро — llama.cpp в CT113.
 
 ## 2. Голосовой путь
 
 ```text
 станция .112 → NPM .149 → Rust-quasar .105:31120
   → orbita-station-adapter .105:8081
-  → orbita-voice-agent .108:8083
-  → Strata host .108:8091 (Inkling-2-Mini SQ-10, P4)
+  → orbita-voice-agent .114:8083
+  → llama.cpp .114:8091 (Nemotron UD-Q5_K_XL, P4, только localhost CT113)
   → Rust TTS .105:9172 (Ogg Opus 48 кГц) → станция
 ```
 
 - ASR: Rust `orbita-asr`, GigaAM-v4 e2e int8 + TEN VAD, CPU/ORT, `:8006`.
 - TTS: Rust `alisa-rs-cpu`, Piper/ONNX CPU, голос `ru_RU-alisa-medium`,
   `:9172`, только Ogg Opus 48 кГц.
-- Strata: SQ-10 (9,8 ГБ), 1 слот, контекст 2k, KV fp8, RAM-эксперты
-  (`--ram-experts-gb 5.5`, без SSD), conversation cache выключен.
-  Замер: decode 7,5 tok/s, TTFT 1,1 с холодный / 0,14 с тёплый.
+- Nemotron: GGUF UD-Q5_K_XL (5,8 ГБ) в llama.cpp b12977 (CUDA 12.8 prebuilt),
+  1 слот, контекст 4096, FlashAttention on, `enable_thinking=false`.
+  Файл модели лежит на хосте PVE в `/srv/models`, в CT113 примонтирован
+  read-only bind-mount'ом в `/root/models`. Замер на P4 (14.12.2026,
+  `llama-bench` pp512/tg128): prefill ~1025 tok/s, decode ~31 tok/s,
+  VRAM 4,1 ГБ (`nvidia-smi`); TTFT первый запрос экземпляра ~6,5 с, тёплый ~0,1–0,8 с.
+  Предыдущий вариант Nanbeige Q8_0 (файл остался на хосте) — откат сменой
+  `-m` в юните; Q6_K был удалён с хоста 14.12.2026.
 - Voice agent: системный промпт ~190 токенов (стиль, дети, запрет выдуманных
   действий), `AGENT_RAW_TEXT=1`, NDJSON `/turn`; `delta`-строки идут по мере
   генерации. История — до 4 пар на сессию, сброс после 5 минут простоя
   (`AGENT_HISTORY_TURNS`, `AGENT_HISTORY_IDLE_SECS`).
-- Кеш Strata переиспользует KV только как точное продолжение прошлого промта
-  (промт + ответ + новая фраза): второй ход `cache_n=271`, `prompt_ms=355`;
-  первый ход после рестарта холодный (~2 с на промт). Прогрев «system+ping»
-  не помогает — это ветка, а не продолжение.
+- Кеш llama.cpp (prompt cache слота) переиспользует статический префикс
+  системного промта: повторный ход с тем же префиксом даёт TTFT ~0,1 с.
+  Первый запрос после рестарта сервера платит прогрев графа (Nemotron
+  ~6,5 с, Nanbeige ~2,9 с); второй запрос с другим текстом — уже ~0,1–0,8 с.
 - `STREAM_REPLIES=true`: адаптер режет ответ по любому знаку препинания,
   как только в части набралось `STREAM_MIN_CHARS` (25, env); quasar
   синтезирует части в **один** TTS-поток и шлёт **один** `AliceResponse`
   (ранний, `shouldListen=false`). Второй финальный ответ оставлял станцию
   в режиме прослушивания до кнопки «стоп» — поэтому не отправляется.
   Замер: первый кусок 2,57 с (было 7,1 с при резке по точке).
-- Strata host — systemd `strata-host.service`; после рестарта поднимается за
-  ~35 с. API не закрывается: слушает LAN и доступен через NPM.
-- Расписание питания: доступен **07:00–22:00 Europe/Moscow**, вне окна
-  остановлен (P4 → P8). Таймеры `strata-host-on/off.timer`,
-  `strata-host-boot.service` поднимает модель при загрузке только внутри
-  окна; сам `strata-host.service` с автозапуска снят. Юниты —
-  `deploy/systemd/strata-schedule/`.
+- llama-server — systemd `llama-server.service` в CT113 (enabled), модель
+  грузится за ~25 с. Слушает только `127.0.0.1:8091` внутри CT113;
+  voice-agent ходит локально. Расписания питания нет — модель
+  работает круглосуточно.
 
 ## 3. Маршрутизация адаптера
 
@@ -88,9 +91,10 @@ Telegram (`TELEGRAM_BOT_TOKEN`). Доставка at-most-once.
 - **ТВ:** TCL Remote v2 (POWER игнорируется → SLEEP/WAKEUP), Sber ADB.
   `power`/`volume` возвращают `{ok,message}`; успех только при `ok=true`.
   Недоступный телевизор укладывается в бюджет хода: connect/TLS/handshake —
-  300/500/800 мс, WoL-повторы — секунды, а MCP-клиент не повторяет вызов
-  после таймаута (повторный `power` уводил ход за 25 с процессорного
-  таймаута quasar — журнал 12.12).
+  300/500/800 мс, WoL — окно 2 с, ADB — 3 с на команду и 3 с на пробуждение,
+  а MCP-клиент не повторяет вызов после таймаута (повторный `power` уводил
+  ход за 25 с процессорного таймаута quasar — журнал 12.12). Окно
+  подтверждения питания (6 с) не срезано: TCL сообщает standby позже 4 с.
 - **NAS:** TCP-статус Proxmox `:8006`, WoL, подтверждаемый SSH-poweroff
   (TTL 30 с, `session_key`).
 
@@ -125,10 +129,7 @@ Telegram (`TELEGRAM_BOT_TOKEN`). Доставка at-most-once.
 - `enable_thinking=false` через `chat_template_kwargs`; без этого Qwen тратил
   весь `max_tokens` на reasoning.
 - `AGENT_RAW_TEXT=1` убирает служебную инструкцию/время адаптера из вопроса.
-- Strata host UI: `http://192.168.250.108:8091/`; API `/v1`; ключа нет,
-  доступен всей LAN. Через NPM (`192.168.250.149`) — `https://strata.home.lan`
-  (proxy host 100, wildcard `*.home.lan`, SSE без буферизации); имя разрешено
-  в Strata через `STRATA_ALLOWED_HOSTS=strata.home.lan`.
+- llama.cpp UI/API доступны только внутри CT113 (`127.0.0.1:8091`).
 
 ## 7. Репозиторий
 
@@ -139,9 +140,12 @@ Telegram (`TELEGRAM_BOT_TOKEN`). Доставка at-most-once.
 
 ## 8. Ограничения
 
-- Strata SQ-10 на P4: 7,5 tok/s decode, 2k контекст; для длинных ответов
-  медленно, голос — только короткие реплики.
-- Voice agent не хранит историю; каждый запрос — системный промпт + фраза.
+- Nemotron-3.5-Bolt-E4B-Heretic — abliterated-вариант (отказы сняты;
+  барьер для детских запросов — только системный промт). Русский в списке
+  языков; в замере 14.12.2026 «небо» объяснил правильно, арифметику
+  (17+25) в одном замере посчитал неверно. Детям — только короткие диалоги
+  под контролем системного промта.
+- История диалога живёт только в памяти агента: рестарт её сбрасывает.
 - Telegram/mobile/web и Wyoming не подключены.
 
 ## 9. Проверки и откат
@@ -166,11 +170,11 @@ scripts/deploy.sh quasar|adapter|agent|all
 
 ```sh
 ssh root@192.168.250.10 'pct exec 111 -- curl -sS http://127.0.0.1:8081/health'
-ssh root@192.168.250.10 'pct exec 112 -- curl -sS http://127.0.0.1:8083/health'
-ssh root@192.168.250.10 'pct exec 112 -- curl -sS http://127.0.0.1:8091/v1/models'
+ssh root@192.168.250.10 'pct exec 113 -- curl -sS http://127.0.0.1:8083/health'
+ssh root@192.168.250.10 'pct exec 113 -- curl -sS http://127.0.0.1:8091/v1/models'
 ```
 
-Откат голосового ядра: вернуть `deploy/systemd/orbita-station-adapter.service.d/60-agent.conf`
-на прежний URL и `STREAM_REPLIES=false`, перезапустить адаптер. Strata/agent
-останавливаются через `systemctl stop orbita-voice-agent` и
-`systemctl stop strata-host`; модель и профиль — `deploy/strata/sq-10-2k.json`.
+Откат модели — внутри CT113: в `llama-server.service` вернуть `-m` на
+`/root/models/Nanbeige4.3-3B-Q8_0.gguf` и `--alias Nanbeige4.3-3B`, в
+`orbita-voice-agent.service` — такой же `LLM_MODEL`, затем
+`systemctl daemon-reload` и рестарт обоих юнитов.

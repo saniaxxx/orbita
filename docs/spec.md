@@ -1,6 +1,6 @@
 # orbita — целевая спецификация
 
-**Статус:** 08.12.2026, rev 3.0. Заменяет старые спеки; они в git-истории.
+**Статус:** 14.12.2026, rev 3.0. Заменяет старые спеки; они в git-истории.
 Текущий стенд — `docs/state.md`, план — `docs/plan.md`.
 
 Свой код — Rust. Станция, Wyoming, Telegram/mobile/web — интерфейсы к
@@ -15,16 +15,19 @@
 ## 2. Слои
 
 ```text
-станция → Rust-quasar → station-adapter → voice agent → Strata
+станция → Rust-quasar → station-adapter → voice agent → llama.cpp (Nemotron)
                                       ↘ deterministic executors → MCP/устройства
 ```
 
 - **Общие AI-сервисы:** ASR GigaAM, TTS Piper, intent-модель.
 - **Ядро:** Rust `orbita-voice-agent`; короткий промпт, OpenAI-совместимый
   backend, NDJSON `/turn`.
-- **Модель:** Strata Inkling-2-Mini SQ-10 на P4, 1 слот, 2k контекст, KV fp8,
-  RAM-эксперты; prompt cache; systemd `strata-host.service`, API в LAN,
-  наружу — через NPM.
+- **Модель:** Nemotron-3.5-Bolt-E4B-Heretic GGUF UD-Q5_K_XL в llama.cpp
+  на P4, 1 слот, контекст 4096, FlashAttention on; prompt cache; systemd
+  `llama-server.service` (CT113 `orbita-llm`), слушает только localhost
+  контейнера. Модель лежит на хосте PVE в `/srv/models`, в CT
+  примонтирована read-only в `/root/models`. Замер 14.12.2026:
+  prefill ~1025 tok/s, decode ~31 tok/s, VRAM ~4,0 ГБ.
 - **Интерфейсы:** станция/quasar, Wyoming, Telegram/mobile/web.
 
 ## 3. Контракт
@@ -80,8 +83,8 @@
   адаптера не попадали в вопрос.
 - `/turn` стримит NDJSON `delta`/`done`/`timing`; адаптер режет первую фразу
   и отдаёт её станции до завершения ответа.
-- Prompt cache используется для скорости; conversation cache не нужен при
-  статeless-агенте.
+- Prompt cache используется для скорости; история хранится в
+  агенте, а не в backend.
 - Модель не публикует команды устройствам; это делает executor.
 
 ## 8. Безопасность
@@ -118,9 +121,10 @@
 - **D-29. `dry_run` в контракте.** Тот же model route, без побочных эффектов.
 - **D-35. Multi-head intent-модель.** rubert-tiny2, intent/domain/BIO slots;
   model-only routing, журнал промахов, ретрейн по журналу.
-- **D-36. Voice agent + Strata.** Rust-агент с коротким промптом и
-  OpenAI-совместимым backend; Strata SQ-10 на P4, prompt cache, 2k контекст.
-  Старые LLM/gateway-контейнеры и legacy-крейты удалены.
+- **D-36. Voice agent + локальная модель.** Rust-агент с коротким промптом и
+  OpenAI-совместимым backend — llama.cpp в CT113 `orbita-llm` на P4; с
+  14.12.2026 модель Nemotron-3.5-Bolt-E4B-Heretic UD-Q5_K_XL (~31 tok/s,
+  prompt cache, 4k контекст). Strata и её контейнер удалены.
 
 ## 11. Не входит
 

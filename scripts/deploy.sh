@@ -53,7 +53,7 @@ for target in "${targets[@]}"; do
         orbita-station-adapter.service http://127.0.0.1:8081/health
       ;;
     agent)
-      deploy_one agent 112 orbita-voice-agent /usr/local/bin/orbita-voice-agent \
+      deploy_one agent 113 orbita-voice-agent /usr/local/bin/orbita-voice-agent \
         orbita-voice-agent.service http://127.0.0.1:8083/health
       ;;
     tv)

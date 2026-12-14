@@ -1,8 +1,0 @@
-[Unit]
-Description=Start the Strata host (day window)
-After=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=/bin/systemctl start strata-host.service
-ExecStartPost=/usr/local/sbin/strata-wait-ready

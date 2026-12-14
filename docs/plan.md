@@ -1,8 +1,8 @@
 # План развития orbita
 
-**Статус:** 08.12.2026. Архитектура — `docs/spec.md`, факты — `docs/state.md`.
+**Статус:** 14.12.2026. Архитектура — `docs/spec.md`, факты — `docs/state.md`.
 
-Ядро — Rust `orbita-voice-agent` + Strata Inkling-2-Mini SQ-10 на P4.
+Ядро — Rust `orbita-voice-agent` + Nemotron-3.5-Bolt-E4B-Heretic (llama.cpp UD-Q5_K_XL) на P4, CT113 `orbita-llm`.
 Станция, Wyoming, Telegram, mobile и web — интерфейсы; детерминированные
 команды идут мимо LLM.
 
@@ -22,16 +22,16 @@
 - Rust ASR GigaAM-v4 + TEN VAD и Rust TTS Piper.
 - Adapter: intent-модель model-only, журнал, deterministic executors,
   нативный планировщик, поиск, NAS, дом, ТВ, шторы.
-- Voice agent на Rust; Strata SQ-10 на P4: 7,5 tok/s, 2k контекст,
-  prompt cache, LAN UI, systemd `strata-host.service` (NPM наружу).
+- Voice agent на Rust; ядро в llama.cpp (CT113): 13.12.2026 Nanbeige4.3-3B
+  Q8_0 (~20 tok/s), с 14.12.2026 Nemotron-3.5-Bolt-E4B-Heretic UD-Q5_K_XL
+  (~31 tok/s decode, ~1025 tok/s prefill, 4k контекст, prompt cache),
+  systemd `llama-server.service`; Strata и CT112 удалены.
 - Стриминг `/turn` → первая фраза станции на 2,4 с вместо 5,7 с; резка по
   пунктуации, один `AliceResponse` на ход (иначе диод станции зависал).
 - История диалога в агенте: до 4 пар, сброс через 5 минут; кеш префикса
-  переиспользует историю (`cache_n=271`, `prompt_ms=355`).
+  llama.cpp переиспользуется между ходами.
 - Системный промт 1–2 предложения + правила для детей; stop-строки против
   хвоста «Если хочешь…»; `shouldListen=false` — следующая фраза с wake word.
-- Расписание Strata 07:00–22:00 MSK; драфтер для Inkling недоступен,
-  `--turbo-max` даёт +12%, но меняет ответы (оставлен baseline).
 - Legacy-крейты и старые LLM/gateway-контейнеры удалены.
 - `xtask policy`/`gates`, CI, Rust-only и stale-name проверки.
 
@@ -70,7 +70,7 @@
 
 - Voice agent — остановить `orbita-voice-agent`, вернуть прежний
   `AGENT_URL` в drop-in и перезапустить адаптер.
-- Strata — остановить host, при необходимости поднять старую модель
-  из git-истории.
+- LLM в CT113 — вернуть в юнитах прежнюю модель Nanbeige4.3-3B Q8_0
+  (файл лежит на хосте) и перезапустить их; шаги — `docs/state.md` §9.
 - Поиск — снять drop-in DDG и вернуть прежний upstream.
 - Любая фаза без rollback-команды не начинается.

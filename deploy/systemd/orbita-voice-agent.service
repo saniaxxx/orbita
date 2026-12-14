@@ -5,7 +5,7 @@ After=network-online.target
 [Service]
 Type=simple
 Environment=LLM_BASE_URL=http://127.0.0.1:8091/v1
-Environment=LLM_MODEL=inkling-2-mini-custom-inkling-sq10
+Environment=LLM_MODEL=Nemotron-3.5-Bolt-E4B-Heretic
 Environment=AGENT_MAX_TOKENS=96
 Environment=AGENT_TEMPERATURE=0.6
 Environment=AGENT_ENABLE_THINKING=false
