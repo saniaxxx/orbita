@@ -65,6 +65,23 @@ impl ToolReply {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MuteStep {
+    Already,
+    SendKey,
+    UnknownState,
+}
+
+/// KEYCODE_MUTE is a toggle: with an unknown state the key could do the
+/// opposite of what was asked, so it must not be sent blind.
+fn mute_step(state: Option<bool>, want_muted: bool) -> MuteStep {
+    match state {
+        None => MuteStep::UnknownState,
+        Some(muted) if muted == want_muted => MuteStep::Already,
+        Some(_) => MuteStep::SendKey,
+    }
+}
+
 #[derive(Clone)]
 pub struct TvServer {
     tool_router: ToolRouter<Self>,
@@ -430,16 +447,22 @@ impl TvServer {
             "down" => link.volume_step(false).await,
             "mute" | "unmute" => {
                 let want_muted = action == "mute";
-                if link.state().muted == Some(want_muted) {
-                    Ok(link.state())
-                } else {
-                    match link.send_key(proto::KEYCODE_MUTE).await {
+                if link.state().muted.is_none() {
+                    let _ = link.drain_for(Duration::from_millis(500)).await;
+                }
+                match mute_step(link.state().muted, want_muted) {
+                    MuteStep::Already => Ok(link.state()),
+                    MuteStep::UnknownState => Err(
+                        "не удалось определить состояние звука, клавиша mute не отправлена"
+                            .to_owned(),
+                    ),
+                    MuteStep::SendKey => match link.send_key(proto::KEYCODE_MUTE).await {
                         Ok(()) => {
                             let _ = link.drain_for(Duration::from_millis(500)).await;
                             Ok(link.state())
                         }
                         Err(error) => Err(error),
-                    }
+                    },
                 }
             }
             "set" => match params.level {
@@ -704,5 +727,15 @@ mod tests {
         let summary = state.summary();
         assert!(summary.contains("включён"));
         assert!(summary.contains("17 из 100"));
+    }
+
+    #[test]
+    fn mute_toggle_is_never_sent_with_an_unknown_state() {
+        assert_eq!(mute_step(None, true), MuteStep::UnknownState);
+        assert_eq!(mute_step(None, false), MuteStep::UnknownState);
+        assert_eq!(mute_step(Some(true), true), MuteStep::Already);
+        assert_eq!(mute_step(Some(false), false), MuteStep::Already);
+        assert_eq!(mute_step(Some(false), true), MuteStep::SendKey);
+        assert_eq!(mute_step(Some(true), false), MuteStep::SendKey);
     }
 }

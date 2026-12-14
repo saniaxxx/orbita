@@ -236,10 +236,11 @@ impl Adb {
         self.shell(&["input", "keyevent", "223"]).await?;
         // A keyevent can be accepted while the panel stays awake. Returning Ok
         // here used to make the adapter speak «Выключено.» over a working TV.
-        if self.wait_power(false).await == Some(true) {
-            return Err("TV не выключился: остался в Awake".to_owned());
+        match self.wait_power(false).await {
+            Some(false) => Ok("TV: выключен".to_owned()),
+            Some(true) => Err("TV не выключился: остался в Awake".to_owned()),
+            None => Err("TV не выключился: не удалось подтвердить состояние".to_owned()),
         }
-        Ok("TV: выключен".to_owned())
     }
 
     async fn volume(&self, action: &str, level: Option<i32>) -> Result<String, String> {
@@ -579,5 +580,37 @@ mod tests {
         )
         .unwrap();
         assert!(result_title(&nodes, "шериф").is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn power_off_is_not_ok_when_the_state_stays_unknown() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("orbita-adb-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("adb");
+        // The first dumpsys reports Awake; polls after keyevent 223 return
+        // no wakefulness, as on a slow or half-answering set.
+        let body = format!(
+            "#!/bin/sh\ncase \"$*\" in\n  *\"dumpsys power\"*)\n    n=$(cat \"{dir}/count\" 2>/dev/null || echo 0)\n    n=$((n + 1))\n    echo \"$n\" > \"{dir}/count\"\n    if [ \"$n\" -eq 1 ]; then echo \"mWakefulness=Awake\"; else echo \"power state unavailable\"; fi\n    ;;\n  *) echo ok ;;\nesac\n",
+            dir = dir.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let adb = Adb {
+            adb: script.to_string_lossy().into_owned(),
+            serial: "127.0.0.1:5555".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            mac: None,
+            broadcast: None,
+        };
+        let result = adb.set_power(false).await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            result.is_err(),
+            "unknown power state must not be reported as turned off: {result:?}"
+        );
     }
 }
