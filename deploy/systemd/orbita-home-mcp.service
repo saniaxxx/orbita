@@ -14,7 +14,7 @@ Environment=HOME_CONFIG=/etc/orbita/home.json
 Environment=MQTT_CLIENT_ID=orbita-home-mcp
 Environment=HOME_ACK_TIMEOUT_MS=2000
 EnvironmentFile=/etc/orbita/mcp.env
-ExecStart=/opt/orbita/target/release/orbita-home-mcp
+ExecStart=/usr/local/bin/orbita-home-mcp
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=10

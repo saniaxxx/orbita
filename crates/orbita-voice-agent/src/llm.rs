@@ -65,8 +65,9 @@ async fn measure_with(
         "max_tokens": config.max_tokens,
         "temperature": config.temperature,
         // The model appends an offer to continue; stop before it instead of
-        // hitting max_tokens mid-word.
-        "stop": ["\n\n", "Если хочешь", "Если нужно"],
+        // hitting max_tokens mid-word. A blank line alone is not a stop:
+        // stories have paragraphs.
+        "stop": ["\n\nЕсли хочешь", "\n\nЕсли нужно", ". Если хочешь", ". Если нужно"],
         "stream": true,
         "stream_options": {"include_usage": true},
         "chat_template_kwargs": {"enable_thinking": config.enable_thinking},

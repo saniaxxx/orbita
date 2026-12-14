@@ -89,7 +89,7 @@ async fn main() -> Result<()> {
     state.stream_replies =
         orbita_core::env_bool("STREAM_REPLIES", false).map_err(anyhow::Error::msg)?;
     let idle: u64 =
-        orbita_core::env_parse("SESSION_IDLE_SECS", 60u64).map_err(anyhow::Error::msg)?;
+        orbita_core::env_parse("SESSION_IDLE_SECS", 0u64).map_err(anyhow::Error::msg)?;
     state.sessions =
         orbita_station_adapter::sessions::StationSessions::new(Duration::from_secs(idle));
     if let Some(url) = non_empty("HOME_MCP_URL") {

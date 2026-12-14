@@ -30,7 +30,11 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(config: Config) -> Self {
-        let history = History::new(config.history_turns, config.history_idle);
+        let history = History::new(
+            config.context_tokens,
+            config.max_tokens as usize,
+            config.history_idle,
+        );
         Self {
             config,
             history: tokio::sync::Mutex::new(history),
@@ -63,7 +67,7 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
         "model": state.config.model,
         "base_url": state.config.base_url,
         "stream": true,
-        "history_turns": state.config.history_turns,
+        "context_tokens": state.config.context_tokens,
     }))
 }
 
@@ -104,7 +108,7 @@ async fn turn(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
 
     let history = {
         let mut history = state.history.lock().await;
-        history.pairs(&session_key, Instant::now())
+        history.pairs(&session_key, &text, Instant::now())
     };
 
     tokio::spawn(async move {
@@ -113,10 +117,24 @@ async fn turn(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
         let _ = forwarder.await;
         let line = match result {
             Ok(measurement) => {
+                let tokens = measurement
+                    .prompt_tokens
+                    .zip(measurement.completion_tokens)
+                    .map(|(prompt, completion)| (prompt + completion) as usize);
+                tracing::info!(
+                    session = %session_key,
+                    exchanges = history.len() + 1,
+                    context_used = tokens.unwrap_or(0),
+                    context_size = state.config.context_tokens,
+                    ttft_ms = measurement.ttft_ms.unwrap_or(0.0) as u64,
+                    total_ms = measurement.total_ms as u64,
+                    "turn finished"
+                );
                 state.history.lock().await.record(
                     &session_key,
                     &text,
                     &measurement.text,
+                    tokens,
                     Instant::now(),
                 );
                 let done =

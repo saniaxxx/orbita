@@ -520,7 +520,7 @@ async fn dialogue_goes_to_the_core_with_contract_capabilities() {
     event.validate().unwrap();
     assert_eq!(event.text, "привет");
     assert_eq!(event.room.as_deref(), Some("детская"));
-    assert!(event.session_key.starts_with("station:duid-kids:"));
+    assert_eq!(event.session_key, "station:duid-kids");
     assert_eq!(
         event.capabilities.actions,
         vec!["set_volume", "step_volume", "set_timer"]

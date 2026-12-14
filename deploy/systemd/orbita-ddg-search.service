@@ -15,7 +15,7 @@ Environment=CACHE_MAX_ENTRIES=256
 Environment=RATE_LIMIT_PER_MIN=20
 # DuckDuckGo region: wt-wt = all regions, ru-ru = Russia, us-en = US English.
 Environment=DDG_KL=wt-wt
-ExecStart=/opt/orbita/target/release/orbita-ddg-search
+ExecStart=/usr/local/bin/orbita-ddg-search
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=15

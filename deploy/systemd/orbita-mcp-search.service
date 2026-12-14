@@ -9,7 +9,7 @@ WorkingDirectory=/opt/orbita
 Environment=HOST=127.0.0.1
 Environment=PORT=8899
 Environment=SEARX_URL=http://192.168.250.102:8888
-ExecStart=/opt/orbita/target/release/orbita-mcp-search
+ExecStart=/usr/local/bin/orbita-mcp-search
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=15

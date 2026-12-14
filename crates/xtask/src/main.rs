@@ -123,6 +123,7 @@ fn policy() -> Result<()> {
         "deploy/systemd/orbita-station-adapter.service.d/60-agent.conf",
         "deploy/env/llm.env",
         "deploy/systemd/llama-server.service",
+        "deploy/systemd/llama-schedule.timer",
     ] {
         if !Path::new(required).exists() {
             errors.push(format!("required file missing: {required}"));

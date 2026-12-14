@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install a locally built Linux binary into its container and restart the unit.
 #
-#   scripts/deploy.sh quasar|adapter|agent|tv|all
+#   scripts/deploy.sh quasar|adapter|agent|tv|asr|all
 #
 # Expects dist/linux/<package> from scripts/build-linux.sh. Stops the unit,
 # replaces the binary, starts it and waits for /health.
@@ -17,8 +17,9 @@ case "$what" in
   adapter) targets=("adapter") ;;
   agent)   targets=("agent") ;;
   tv)      targets=("tv") ;;
-  all)     targets=("quasar" "adapter" "agent" "tv") ;;
-  *) echo "usage: $0 quasar|adapter|agent|tv|all" >&2; exit 2 ;;
+  asr)     targets=("asr") ;;
+  all)     targets=("quasar" "adapter" "agent" "tv" "asr") ;;
+  *) echo "usage: $0 quasar|adapter|agent|tv|asr|all" >&2; exit 2 ;;
 esac
 
 deploy_one() {
@@ -57,8 +58,12 @@ for target in "${targets[@]}"; do
         orbita-voice-agent.service http://127.0.0.1:8083/health
       ;;
     tv)
-      deploy_one tv 111 orbita-tv /opt/orbita/target/release/orbita-tv \
+      deploy_one tv 111 orbita-tv /usr/local/bin/orbita-tv \
         orbita-tv.service http://127.0.0.1:8898/health
+      ;;
+    asr)
+      deploy_one asr 111 orbita-asr /usr/local/bin/orbita-asr \
+        orbita-asr.service http://127.0.0.1:8006/health
       ;;
   esac
 done

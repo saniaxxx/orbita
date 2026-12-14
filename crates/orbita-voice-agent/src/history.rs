@@ -1,12 +1,15 @@
 //! Per-session dialog history for the voice agent.
 //!
-//! The agent stays stateless on disk: a session keeps the last `turns`
-//! exchanges in memory and is dropped after `idle`. The window never evicts
-//! older pairs — once full, new pairs are not added until the session is
-//! reset, so the cached prompt prefix stays intact.
+//! A session keeps every exchange in memory while the prompt fits the model
+//! context; the size is the token count the backend reported for the last
+//! turn. When the next turn would not fit, the older half is dropped at once:
+//! that breaks the cached prompt prefix one time instead of on every turn.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
+
+/// Slack for the chat template and the rough estimate of the new phrase.
+const RESERVE_TOKENS: usize = 512;
 
 #[derive(Debug, Clone)]
 struct Exchange {
@@ -17,35 +20,51 @@ struct Exchange {
 #[derive(Debug)]
 struct Session {
     exchanges: Vec<Exchange>,
+    /// Prompt plus answer of the last turn, as counted by the backend.
+    tokens: usize,
     last: Instant,
 }
 
 pub struct History {
-    turns: usize,
+    budget: usize,
     idle: Duration,
     max_sessions: usize,
     sessions: HashMap<String, Session>,
 }
 
 impl History {
-    pub fn new(turns: usize, idle: Duration) -> Self {
+    /// `context` is the model context, `answer` the longest reply: both the
+    /// history and the answer have to fit.
+    pub fn new(context: usize, answer: usize, idle: Duration) -> Self {
         Self {
-            turns,
+            budget: context.saturating_sub(answer + RESERVE_TOKENS),
             idle,
             max_sessions: 64,
             sessions: HashMap::new(),
         }
     }
 
-    /// The pairs to prepend to the request, oldest first. An idle session is
-    /// dropped here.
-    pub fn pairs(&mut self, key: &str, now: Instant) -> Vec<(String, String)> {
-        let Some(session) = self.sessions.get(key) else {
+    /// The pairs to prepend to a request with the phrase `text`, oldest first.
+    /// An idle session is dropped here.
+    pub fn pairs(&mut self, key: &str, text: &str, now: Instant) -> Vec<(String, String)> {
+        let Some(session) = self.sessions.get_mut(key) else {
             return Vec::new();
         };
         if now.duration_since(session.last) >= self.idle {
             self.sessions.remove(key);
             return Vec::new();
+        }
+        let incoming = estimate_tokens(text);
+        while session.tokens + incoming > self.budget && !session.exchanges.is_empty() {
+            let total = session.exchanges.len();
+            let dropped = total.div_ceil(2);
+            session.exchanges.drain(..dropped);
+            session.tokens = session.tokens * (total - dropped) / total;
+            tracing::info!(
+                dropped,
+                kept = total - dropped,
+                "context full, oldest exchanges dropped"
+            );
         }
         session
             .exchanges
@@ -54,10 +73,17 @@ impl History {
             .collect()
     }
 
-    /// Records one exchange. A full window keeps its old pairs and drops the
-    /// new one, so the prefix that the backend cached does not shift.
-    pub fn record(&mut self, key: &str, user: &str, assistant: &str, now: Instant) {
-        if self.turns == 0 {
+    /// Records one exchange. `tokens` is the backend's prompt + answer count;
+    /// without it the size is estimated.
+    pub fn record(
+        &mut self,
+        key: &str,
+        user: &str,
+        assistant: &str,
+        tokens: Option<usize>,
+        now: Instant,
+    ) {
+        if assistant.trim().is_empty() {
             return;
         }
         if !self.sessions.contains_key(key) && self.sessions.len() >= self.max_sessions {
@@ -68,15 +94,16 @@ impl History {
             .entry(key.to_owned())
             .or_insert_with(|| Session {
                 exchanges: Vec::new(),
+                tokens: 0,
                 last: now,
             });
         session.last = now;
-        if session.exchanges.len() < self.turns {
-            session.exchanges.push(Exchange {
-                user: user.to_owned(),
-                assistant: assistant.to_owned(),
-            });
-        }
+        session.tokens = tokens
+            .unwrap_or_else(|| session.tokens + estimate_tokens(user) + estimate_tokens(assistant));
+        session.exchanges.push(Exchange {
+            user: user.to_owned(),
+            assistant: assistant.to_owned(),
+        });
     }
 
     fn drop_oldest(&mut self) {
@@ -91,41 +118,79 @@ impl History {
     }
 }
 
+/// Upper-side guess for Russian text (about three characters per token).
+fn estimate_tokens(text: &str) -> usize {
+    text.chars().count() / 2 + 16
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const DAY: Duration = Duration::from_secs(86_400);
+
     #[test]
-    fn window_keeps_old_pairs_and_stops_growing() {
-        let mut history = History::new(2, Duration::from_secs(300));
+    fn every_exchange_is_kept_while_it_fits() {
+        let mut history = History::new(65_536, 96, DAY);
         let now = Instant::now();
-        history.record("s", "a", "a1", now);
-        history.record("s", "b", "b1", now);
-        history.record("s", "c", "c1", now);
-        assert_eq!(
-            history.pairs("s", now),
-            vec![
-                ("a".to_owned(), "a1".to_owned()),
-                ("b".to_owned(), "b1".to_owned())
-            ]
-        );
+        for turn in 0..200 {
+            history.record("s", &format!("q{turn}"), "a", Some(200 + turn * 100), now);
+        }
+        let pairs = history.pairs("s", "ещё", now);
+        assert_eq!(pairs.len(), 200);
+        assert_eq!(pairs[0].0, "q0");
+        assert_eq!(pairs[199].0, "q199");
+    }
+
+    #[test]
+    fn a_full_context_drops_the_older_half_and_keeps_the_latest() {
+        let mut history = History::new(4096, 96, DAY);
+        let now = Instant::now();
+        for turn in 0..10 {
+            history.record("s", &format!("q{turn}"), "a", Some(350 * (turn + 1)), now);
+        }
+        let pairs = history.pairs("s", "ещё", now);
+        assert_eq!(pairs.len(), 5);
+        assert_eq!(pairs[0].0, "q5");
+        assert_eq!(pairs[4].0, "q9");
+        // The next turn fits again: nothing more is dropped.
+        assert_eq!(history.pairs("s", "ещё", now).len(), 5);
+    }
+
+    #[test]
+    fn size_is_estimated_without_backend_usage() {
+        let mut history = History::new(1200, 96, DAY);
+        let now = Instant::now();
+        for _ in 0..4 {
+            history.record("s", &"я".repeat(200), &"я".repeat(200), None, now);
+        }
+        assert!(history.pairs("s", "ещё", now).len() < 4);
+    }
+
+    #[test]
+    fn an_empty_answer_is_not_remembered() {
+        let mut history = History::new(4096, 96, DAY);
+        let now = Instant::now();
+        history.record("s", "a", " ", Some(200), now);
+        assert!(history.pairs("s", "ещё", now).is_empty());
     }
 
     #[test]
     fn idle_session_is_dropped() {
-        let mut history = History::new(4, Duration::from_secs(60));
+        let mut history = History::new(4096, 96, Duration::from_secs(60));
         let now = Instant::now();
-        history.record("s", "a", "a1", now);
-        assert_eq!(history.pairs("s", now + Duration::from_secs(61)), vec![]);
+        history.record("s", "a", "a1", Some(200), now);
+        let later = now + Duration::from_secs(61);
+        assert!(history.pairs("s", "ещё", later).is_empty());
     }
 
     #[test]
     fn sessions_are_separate() {
-        let mut history = History::new(4, Duration::from_secs(60));
+        let mut history = History::new(4096, 96, DAY);
         let now = Instant::now();
-        history.record("one", "a", "a1", now);
-        history.record("two", "b", "b1", now);
-        assert_eq!(history.pairs("one", now).len(), 1);
-        assert_eq!(history.pairs("two", now)[0].0, "b");
+        history.record("one", "a", "a1", Some(200), now);
+        history.record("two", "b", "b1", Some(200), now);
+        assert_eq!(history.pairs("one", "x", now).len(), 1);
+        assert_eq!(history.pairs("two", "x", now)[0].0, "b");
     }
 }

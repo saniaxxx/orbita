@@ -1,10 +1,12 @@
 //! Core sessions per station conversation.
 //!
-//! A day-long session grew to 15–30k tokens and the 9B model drowned in it
-//! ("ты кто?" → "Чем могу помочь?"). A station now starts a new core session
-//! after a pause: follow-ups inside one conversation keep their context
-//! ("Хочешь ещё сказку?" → "да"), an unrelated request an hour later starts
-//! clean and with a short prompt.
+//! By default a station has one permanent session: the agent remembers the
+//! whole day and is cleared on CT113 when the model goes off for the night
+//! (`llama-schedule`), so the moment is set in one place.
+//!
+//! `SESSION_IDLE_SECS` > 0 switches to a new session after that much silence.
+//! It was the default (60 s) while the 9B model drowned in 15–30k tokens of a
+//! day-long session ("ты кто?" → "Чем могу помочь?").
 
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 
@@ -38,9 +40,12 @@ impl StationSessions {
         }
     }
 
-    /// The session key for a turn starting `now`: the current one while the
-    /// conversation goes on, a new one after `idle` of silence.
+    /// The session key for a turn starting `now`: the station's
+    /// permanent key, or with `idle` set the current one until that much silence passes.
     pub fn begin(&self, duid: &str, now: DateTime<Utc>) -> String {
+        if self.idle.is_zero() {
+            return format!("station:{duid}");
+        }
         let mut active = self
             .active
             .lock()
@@ -79,7 +84,7 @@ impl StationSessions {
 
 impl Default for StationSessions {
     fn default() -> Self {
-        Self::new(Duration::from_secs(60))
+        Self::new(Duration::ZERO)
     }
 }
 
@@ -98,6 +103,15 @@ mod tests {
         DateTime::parse_from_rfc3339(time)
             .unwrap()
             .with_timezone(&Utc)
+    }
+
+    #[test]
+    fn one_session_lasts_without_an_idle_limit() {
+        let sessions = StationSessions::default();
+        let morning = sessions.begin("d", at("2026-12-14T05:00:00Z"));
+        assert_eq!(morning, "station:d");
+        sessions.finish("d", at("2026-12-14T05:00:05Z"), "Привет.");
+        assert_eq!(sessions.begin("d", at("2026-12-14T20:30:00Z")), morning);
     }
 
     #[test]

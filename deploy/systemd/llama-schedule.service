@@ -1,0 +1,12 @@
+[Unit]
+Description=Start or stop the local LLM by the schedule in /etc/orbita/llm.env
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/orbita/llm.env
+ExecStart=/usr/local/sbin/llama-schedule
+# A start waits for the model to load and warm up.
+TimeoutStartSec=300
+# One run a minute: keep systemd's own start/finish lines out of the journal.
+LogLevelMax=notice
+SyslogLevel=notice

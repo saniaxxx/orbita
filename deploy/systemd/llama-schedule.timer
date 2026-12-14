@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the LLM schedule every minute
+
+[Timer]
+OnBootSec=20
+OnCalendar=*:0/1
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
