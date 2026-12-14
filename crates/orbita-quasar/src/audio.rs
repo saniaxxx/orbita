@@ -41,6 +41,16 @@ pub struct OggPage {
     pub segments: Vec<Vec<u8>>,
 }
 
+/// Duration of a complete Ogg/Opus file, from the granule position of its last
+/// page (Opus always counts 48 kHz samples there).
+pub fn ogg_duration_ms(bytes: &[u8]) -> Option<u64> {
+    let start = bytes
+        .windows(OGG_MAGIC.len())
+        .rposition(|window| window == OGG_MAGIC)?;
+    let granule = bytes.get(start + 6..start + 14)?;
+    Some(u64::from_le_bytes(granule.try_into().ok()?) / 48)
+}
+
 /// Splits `stream_id || Ogg payload` binary frames.
 pub fn parse_audio_frame(bytes: &[u8]) -> Result<AudioFrame<'_>, String> {
     if bytes.len() < 4 {
@@ -240,5 +250,17 @@ mod tests {
         let decoded = decoder.decode_ogg(&page(2, &packet)).unwrap();
         assert_eq!(decoded.len(), pcm.len());
         assert!(decoded.iter().any(|sample| *sample != 0));
+    }
+
+    #[test]
+    fn reads_the_duration_from_the_last_page() {
+        let mut file = Vec::new();
+        for granule in [0_u64, 96_000] {
+            file.extend_from_slice(b"OggS\0\0");
+            file.extend_from_slice(&granule.to_le_bytes());
+            file.extend_from_slice(&[0; 13]);
+        }
+        assert_eq!(ogg_duration_ms(&file), Some(2000));
+        assert_eq!(ogg_duration_ms(b"not ogg"), None);
     }
 }

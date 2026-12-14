@@ -757,6 +757,7 @@ impl Connection {
                     let stream_id = next_output_stream_id.fetch_add(1, Ordering::Relaxed) + 1;
                     send_tts_speak(&out, &audio, stream_id, "");
                     send_tts_close(&out, stream_id);
+                    log_audio(stream_id, &text, &audio);
                 }
                 Err(error) => tracing::warn!(%error, "TTS push failed"),
             }
@@ -869,6 +870,8 @@ async fn run_turn(
     // close ends the answer. The early `AliceResponse` carries the first
     // part; the finished one (full text, directives, `shouldListen`) follows
     // after the close.
+    // Speech texts are private: they are logged at debug level only.
+    tracing::debug!(request_id = %refs.request_id, question = %text, "turn started");
     let started = std::time::Instant::now();
     let (parts_tx, mut parts_rx) = mpsc::unbounded_channel::<String>();
     let mut ask = Box::pin(processor::ask(
@@ -991,6 +994,7 @@ async fn run_turn(
             should_listen = answer.should_listen,
             "streamed answer finished"
         );
+        tracing::debug!(answer = %answer.text, "full answer");
         return;
     }
 
@@ -1000,9 +1004,19 @@ async fn run_turn(
 /// Synthesizes one part and appends its audio to the open TTS stream.
 async fn append_audio(config: &Config, out: &Outgoing, stream_id: i64, part: &str) {
     match synthesize(config, part).await {
-        Ok(audio) => send_tts_audio(out, stream_id, &audio),
+        Ok(audio) => {
+            send_tts_audio(out, stream_id, &audio);
+            log_audio(stream_id, part, &audio);
+        }
         Err(error) => tracing::warn!(%error, "TTS synthesis failed"),
     }
+}
+
+/// Logs what was sent to the station: the spoken text stays at debug level.
+fn log_audio(stream_id: i64, text: &str, audio: &[u8]) {
+    let audio_ms = audio::ogg_duration_ms(audio).unwrap_or(0);
+    tracing::info!(stream_id, bytes = audio.len(), audio_ms, "audio sent");
+    tracing::debug!(stream_id, speech = %text, "spoken text");
 }
 
 async fn deliver_answer(
@@ -1021,6 +1035,13 @@ async fn deliver_answer(
     directives.push(directives::tts_play_placeholder(None));
 
     send_alice_response(out, &answer.text, &directives, answer.should_listen, refs);
+    tracing::info!(
+        parts = answer.parts.len(),
+        directives = answer.directives.len(),
+        should_listen = answer.should_listen,
+        "answer sent"
+    );
+    tracing::debug!(answer = %answer.text, "full answer");
 
     if answer.text.is_empty() {
         return;
@@ -1041,6 +1062,7 @@ async fn deliver_answer(
                 let stream_id = next_output_stream_id.fetch_add(1, Ordering::Relaxed) + 1;
                 send_tts_speak(out, &audio, stream_id, &refs.reference_message_id);
                 send_tts_close(out, stream_id);
+                log_audio(stream_id, part, &audio);
             }
             Err(error) => tracing::warn!(%error, "TTS synthesis failed"),
         }
