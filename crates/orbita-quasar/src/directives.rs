@@ -128,24 +128,9 @@ pub fn prepare_functions() -> Value {
             json!({"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}),
         ),
         (
-            "smart_speaker_player_play",
-            "Starts music, or continues if was paused",
-            json!({}),
-        ),
-        (
             "smart_speaker_player_pause",
             "Pause music if it is playing",
             json!({"type": "object", "properties": {}}),
-        ),
-        (
-            "smart_speaker_player_next_track",
-            "Switch to next track",
-            json!({}),
-        ),
-        (
-            "smart_speaker_player_previous_track",
-            "Switch to previous track",
-            json!({}),
         ),
         (
             "smart_speaker_player_rewind",
@@ -609,18 +594,30 @@ mod tests {
     #[test]
     fn advertises_volume_timer_and_home_functions() {
         let functions = prepare_functions();
-        // The same 18 functions as `BaseDirectiveFunctionProvider` in
-        // `src/routers/alice/base-provider.ts`.
-        assert_eq!(functions.as_object().map(Map::len), Some(18));
+        // The 18 functions of `BaseDirectiveFunctionProvider` in
+        // `src/routers/alice/base-provider.ts` minus the three music functions
+        // that `convert` drops: the Rust port has no music backend.
+        assert_eq!(functions.as_object().map(Map::len), Some(15));
         for name in [
             "smart_speaker_set_sound_volume",
             "smart_speaker_set_sound_volume_louder",
             "smart_speaker_timer_set",
             "smart_speaker_alarm_add",
-            "smart_speaker_player_play",
+            "smart_speaker_player_pause",
+            "smart_speaker_player_rewind",
             "smart_speaker_play_iot_sound",
         ] {
             assert!(functions.get(name).is_some(), "missing {name}");
+        }
+        for name in [
+            "smart_speaker_player_play",
+            "smart_speaker_player_next_track",
+            "smart_speaker_player_previous_track",
+        ] {
+            assert!(
+                functions.get(name).is_none(),
+                "{name} is dropped by convert and must not be advertised"
+            );
         }
     }
 

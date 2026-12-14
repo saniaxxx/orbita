@@ -866,7 +866,17 @@ async fn registry_push_reaches_the_live_connection() {
         .connections
         .supported_directives("unknown")
         .expect("supported directives");
-    assert_eq!(supported.as_object().map(|map| map.len()), Some(18));
+    assert_eq!(supported.as_object().map(|map| map.len()), Some(15));
+    for absent in [
+        "smart_speaker_player_play",
+        "smart_speaker_player_next_track",
+        "smart_speaker_player_previous_track",
+    ] {
+        assert!(
+            supported.get(absent).is_none(),
+            "{absent} must not be advertised"
+        );
+    }
 
     harness.connections.push_tts("unknown", "привет").await;
     let mut pushes = Vec::new();
