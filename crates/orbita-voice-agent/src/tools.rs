@@ -37,7 +37,7 @@ impl SearchTool {
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "query": {"type": "string", "description": "Поисковый запрос по-русски"}
+                        "query": {"type": "string", "description": "Поисковый запрос по-русски. Город не назван — не переспрашивай, ищи без города: домашний город подставится сам."}
                     },
                     "required": ["query"]
                 }
