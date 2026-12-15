@@ -466,9 +466,14 @@ impl Connection {
                 }
             }
             AlicePayload::PayloadRaw(raw) => {
+                // The station recognised some phrases itself («потише»,
+                // «стоп») and sends its own frame. Not decoded yet: log the
+                // bytes so the frames can be matched to phrases.
                 tracing::info!(
                     bytes = raw.len(),
-                    "raw semantic frame is not ported (music/TV); ignoring"
+                    hex = %hex(raw),
+                    text = %printable(raw),
+                    "raw semantic frame is not ported; ignoring"
                 );
             }
         }
@@ -1244,6 +1249,26 @@ fn asr_result(text: &str, end_of_utt: bool) -> TAsrResult {
     }
 }
 
+/// Lowercase hex of a binary frame, for logs.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The readable part of a binary frame: protobuf keeps names and strings as
+/// UTF-8, everything else becomes `.`.
+fn printable(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .chars()
+        .map(|character| {
+            if character.is_control() || character == char::REPLACEMENT_CHARACTER {
+                '.'
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
 fn proto_struct_to_json(value: &prost_types::Struct) -> Value {
     let mut object = serde_json::Map::new();
     for (key, value) in &value.fields {
@@ -1269,6 +1294,13 @@ fn proto_value_to_json(value: &prost_types::Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_frames_are_logged_readably() {
+        let frame = [0x0a, 0x05, b'v', b'o', b'l', 0x00, 0xff];
+        assert_eq!(hex(&frame), "0a05766f6c00ff");
+        assert_eq!(printable(&frame), "..vol..");
+    }
 
     #[test]
     fn builds_an_asr_result() {
