@@ -11,6 +11,22 @@ use tokio::sync::mpsc;
 
 use crate::config::Config;
 
+/// What the agent streams to the adapter: model text, or a phrase of its own
+/// («Сейчас поищу.») that must be spoken at once, not held for a sentence end.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Piece {
+    Delta(String),
+    Say(String),
+}
+
+/// One tool call the model asked for; `arguments` is the raw JSON text.
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct Measurement {
     pub prompt_tokens: Option<u64>,
@@ -19,11 +35,13 @@ pub struct Measurement {
     pub total_ms: f64,
     pub decode_tokens_per_second: Option<f64>,
     pub text: String,
+    pub tool_calls: Vec<ToolCall>,
 }
 
 #[derive(Default)]
 struct StreamState {
     text: String,
+    tool_calls: Vec<ToolCall>,
     first_delta: Option<Instant>,
     prompt_tokens: Option<u64>,
     completion_tokens: Option<u64>,
@@ -42,7 +60,7 @@ pub async fn measure_streaming(
     config: &Config,
     text: &str,
     history: &[(String, String)],
-    deltas: &mpsc::UnboundedSender<String>,
+    deltas: &mpsc::UnboundedSender<Piece>,
 ) -> Result<Measurement> {
     measure_with(config, text, history, Some(deltas)).await
 }
@@ -51,8 +69,13 @@ async fn measure_with(
     config: &Config,
     text: &str,
     history: &[(String, String)],
-    deltas: Option<&mpsc::UnboundedSender<String>>,
+    deltas: Option<&mpsc::UnboundedSender<Piece>>,
 ) -> Result<Measurement> {
+    chat(config, &messages(config, text, history), None, deltas).await
+}
+
+/// The system prompt, the earlier exchanges and the new phrase.
+pub fn messages(config: &Config, text: &str, history: &[(String, String)]) -> Vec<Value> {
     let mut messages = Vec::new();
     if !config.system_prompt.trim().is_empty() {
         messages.push(json!({"role": "system", "content": config.system_prompt}));
@@ -62,7 +85,18 @@ async fn measure_with(
         messages.push(json!({"role": "assistant", "content": assistant}));
     }
     messages.push(json!({"role": "user", "content": text}));
-    let body = json!({
+    messages
+}
+
+/// One streamed chat completion over `messages`, with `tools` offered when
+/// given. Content deltas go to `deltas`; tool calls come back whole.
+pub async fn chat(
+    config: &Config,
+    messages: &[Value],
+    tools: Option<&Value>,
+    deltas: Option<&mpsc::UnboundedSender<Piece>>,
+) -> Result<Measurement> {
+    let mut body = json!({
         "model": config.model,
         "messages": messages,
         "max_tokens": config.max_tokens,
@@ -75,6 +109,9 @@ async fn measure_with(
         "stream_options": {"include_usage": true},
         "chat_template_kwargs": {"enable_thinking": config.enable_thinking},
     });
+    if let Some(tools) = tools {
+        body["tools"] = tools.clone();
+    }
 
     let client = http_client()?;
     let started = Instant::now();
@@ -148,7 +185,7 @@ fn sse_line_end(pending: &[u8]) -> Option<(usize, usize)> {
 fn handle_sse_line(
     line: &[u8],
     state: &mut StreamState,
-    deltas: Option<&mpsc::UnboundedSender<String>>,
+    deltas: Option<&mpsc::UnboundedSender<Piece>>,
 ) -> bool {
     let line = String::from_utf8_lossy(line);
     let Some(data) = line.trim().strip_prefix("data:") else {
@@ -165,7 +202,7 @@ fn handle_sse_line(
     if let Some(deltas) = deltas
         && !content.is_empty()
     {
-        let _ = deltas.send(content.to_owned());
+        let _ = deltas.send(Piece::Delta(content.to_owned()));
     }
     false
 }
@@ -204,6 +241,27 @@ fn apply_chunk<'a>(value: &'a Value, state: &mut StreamState) -> &'a str {
     if !part.is_empty() || !reasoning.is_empty() {
         state.first_delta.get_or_insert_with(Instant::now);
     }
+    for call in delta
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let index = call.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+        if state.tool_calls.len() <= index {
+            state.tool_calls.resize(index + 1, ToolCall::default());
+        }
+        let slot = &mut state.tool_calls[index];
+        if let Some(id) = call.get("id").and_then(Value::as_str) {
+            slot.id = id.to_owned();
+        }
+        if let Some(name) = call.pointer("/function/name").and_then(Value::as_str) {
+            slot.name.push_str(name);
+        }
+        if let Some(arguments) = call.pointer("/function/arguments").and_then(Value::as_str) {
+            slot.arguments.push_str(arguments);
+        }
+    }
     state.text.push_str(part);
     part
 }
@@ -226,6 +284,11 @@ fn finish(state: StreamState, started: Instant) -> Measurement {
         total_ms,
         decode_tokens_per_second,
         text: state.text,
+        tool_calls: state
+            .tool_calls
+            .into_iter()
+            .filter(|call| !call.name.is_empty())
+            .collect(),
     }
 }
 
@@ -267,6 +330,27 @@ mod tests {
         let delta = apply_chunk(&chunk, &mut state);
         assert_eq!(delta, "А");
         assert_eq!(state.text, "А");
+    }
+
+    #[test]
+    fn streamed_tool_call_is_assembled() {
+        let mut state = StreamState::default();
+        for chunk in [
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "search", "arguments": "{"}}]}}]}),
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "\"query\":\"погода"}}]}}]}),
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": " в Костроме\"}"}}]}}]}),
+        ] {
+            assert_eq!(apply_chunk(&chunk, &mut state), "");
+        }
+        let measurement = finish(state, Instant::now());
+        assert_eq!(
+            measurement.tool_calls,
+            [ToolCall {
+                id: "c1".into(),
+                name: "search".into(),
+                arguments: r#"{"query":"погода в Костроме"}"#.into(),
+            }]
+        );
     }
 
     #[test]

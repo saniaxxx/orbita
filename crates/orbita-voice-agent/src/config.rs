@@ -16,6 +16,50 @@ pub struct Config {
     pub context_tokens: usize,
     /// Sessions idle longer than this forget their history.
     pub history_idle: std::time::Duration,
+    /// The web search tool; `None` without `AGENT_SEARCH_MCP_URL`.
+    pub search: Option<SearchConfig>,
+}
+
+/// The `search` tool: search MCP and what the station says while it runs.
+#[derive(Debug, Clone)]
+pub struct SearchConfig {
+    pub url: String,
+    pub token: Option<String>,
+    pub timeout: std::time::Duration,
+    /// Said at once when the model asks for a search.
+    pub say: String,
+    /// Said every `wait` while the search is still running, at most `wait_max`
+    /// times.
+    pub wait_say: String,
+    pub wait: std::time::Duration,
+    pub wait_max: u32,
+    /// Added to weather questions that name no place.
+    pub city: Option<String>,
+}
+
+impl SearchConfig {
+    fn from_env() -> Result<Option<Self>> {
+        let Some(url) = non_empty("AGENT_SEARCH_MCP_URL") else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            url,
+            token: non_empty("AGENT_SEARCH_MCP_TOKEN"),
+            timeout: std::time::Duration::from_secs(env_number("AGENT_SEARCH_TIMEOUT_SECS", 15)?),
+            say: non_empty("AGENT_SEARCH_SAY").unwrap_or_else(|| "Сейчас поищу.".to_owned()),
+            wait_say: non_empty("AGENT_SEARCH_WAIT_SAY").unwrap_or_else(|| "Ещё ищу.".to_owned()),
+            wait: std::time::Duration::from_secs(env_number("AGENT_SEARCH_WAIT_SECS", 4)?),
+            wait_max: env_number("AGENT_SEARCH_WAIT_MAX", 2)?,
+            city: non_empty("AGENT_SEARCH_CITY"),
+        }))
+    }
+}
+
+fn non_empty(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
 }
 
 /// Defaults match the stand (`deploy/env/llm.env` on CT113): llama-server on
@@ -64,6 +108,7 @@ impl Config {
             enable_thinking,
             context_tokens,
             history_idle,
+            search: SearchConfig::from_env()?,
         })
     }
 
@@ -109,6 +154,7 @@ mod tests {
             enable_thinking: false,
             context_tokens: 4096,
             history_idle: std::time::Duration::from_secs(300),
+            search: None,
         };
         assert_eq!(
             config.chat_url(),

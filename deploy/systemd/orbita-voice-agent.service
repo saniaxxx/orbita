@@ -7,6 +7,8 @@ Type=simple
 # Every setting is in the file shared with llama-server. The conversation is
 # kept until LLM_CTX_SIZE is full; agent-reset clears it once a day.
 EnvironmentFile=/etc/orbita/llm.env
+# AGENT_SEARCH_MCP_TOKEN for the search tool (0600, not in the repository).
+EnvironmentFile=-/etc/orbita/agent-mcp.env
 ExecStart=/usr/local/bin/orbita-voice-agent serve --host 0.0.0.0 --port 8083
 Restart=on-failure
 RestartSec=5

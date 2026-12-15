@@ -112,6 +112,22 @@ impl AgentCore {
                             }
                         }
                     }
+                    Some("say") => {
+                        // The agent's own phrase («Сейчас поищу.»): at once,
+                        // after whatever the splitter still holds.
+                        let phrase = event.get("text").and_then(Value::as_str).unwrap_or("");
+                        if phrase.trim().is_empty() {
+                            continue;
+                        }
+                        spoken.push_str(phrase);
+                        if let Some(sink) = first {
+                            let held = splitter.take();
+                            if !held.trim().is_empty() {
+                                let _ = sink.send(held);
+                            }
+                            let _ = sink.send(phrase.to_owned());
+                        }
+                    }
                     Some("done") => {
                         final_text = event
                             .get("text")

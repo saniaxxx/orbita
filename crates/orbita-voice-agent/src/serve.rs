@@ -3,7 +3,10 @@
 //! The response is NDJSON streamed while the backend answers: one `delta` line
 //! per content chunk, then `done` with the full text, then `timing`. The
 //! adapter splits the first sentence out of the deltas and starts TTS without
-//! waiting for the rest of the reply.
+//! waiting for the rest of the reply. A `say` line is the agent's own phrase
+//! («Сейчас поищу.») to speak at once; `done` then carries everything spoken.
+//! When the caller goes away (the user interrupted), the turn is dropped:
+//! search and generation stop and nothing goes to the history.
 
 use std::{collections::HashMap, sync::Arc, time::Instant};
 
@@ -20,7 +23,8 @@ use tokio::sync::mpsc;
 
 use crate::config::Config;
 use crate::history::History;
-use crate::llm::measure_streaming;
+use crate::llm::Piece;
+use crate::tools::{self, SearchTool};
 
 pub struct AppState {
     config: Config,
@@ -28,6 +32,7 @@ pub struct AppState {
     /// One turn at a time per session: a second phrase waits for the first
     /// LLM turn and its history record instead of interleaving.
     session_turns: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    search: Option<SearchTool>,
 }
 
 impl AppState {
@@ -37,8 +42,10 @@ impl AppState {
             config.max_tokens as usize,
             config.history_idle,
         );
+        let search = config.search.clone().map(SearchTool::new);
         Self {
             config,
+            search,
             history: tokio::sync::Mutex::new(history),
             session_turns: std::sync::Mutex::new(HashMap::new()),
         }
@@ -86,6 +93,7 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
         "base_url": state.config.base_url,
         "stream": true,
         "context_tokens": state.config.context_tokens,
+        "search": state.search.is_some(),
     }))
 }
 
@@ -111,13 +119,18 @@ async fn turn(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
         .to_owned();
 
     let started = Instant::now();
-    let (delta_tx, mut delta_rx) = mpsc::unbounded_channel::<String>();
+    let (delta_tx, mut delta_rx) = mpsc::unbounded_channel::<Piece>();
     let (line_tx, line_rx) = mpsc::unbounded_channel::<String>();
 
     let delta_lines = line_tx.clone();
     let forwarder = tokio::spawn(async move {
-        while let Some(delta) = delta_rx.recv().await {
-            let line = json!({"type": "delta", "text": delta}).to_string() + "\n";
+        while let Some(piece) = delta_rx.recv().await {
+            let line = match piece {
+                Piece::Delta(text) => json!({"type": "delta", "text": text}),
+                Piece::Say(text) => json!({"type": "say", "text": text}),
+            }
+            .to_string()
+                + "\n";
             if delta_lines.send(line).is_err() {
                 break;
             }
@@ -127,48 +140,33 @@ async fn turn(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
     let turn_lock = state.session_turn_lock(&session_key);
 
     tokio::spawn(async move {
-        let _turn_guard = turn_lock.lock_owned().await;
-        let history = {
-            let mut history = state.history.lock().await;
-            history.pairs(&session_key, &text, Instant::now())
+        let caller = line_tx.clone();
+        let work = async {
+            let _turn_guard = turn_lock.lock_owned().await;
+            let history = {
+                let mut history = state.history.lock().await;
+                history.pairs(&session_key, &text, Instant::now())
+            };
+            let result = tools::answer(
+                &state.config,
+                state.search.as_ref(),
+                &text,
+                &history,
+                &delta_tx,
+            )
+            .await;
+            drop(delta_tx);
+            let _ = forwarder.await;
+            finish_turn(&state, &session_key, &text, history.len(), started, result).await
         };
-        let result = measure_streaming(&state.config, &text, &history, &delta_tx).await;
-        drop(delta_tx);
-        let _ = forwarder.await;
-        let line = match result {
-            Ok(measurement) => {
-                let tokens = measurement
-                    .prompt_tokens
-                    .zip(measurement.completion_tokens)
-                    .map(|(prompt, completion)| (prompt + completion) as usize);
-                tracing::info!(
-                    session = %session_key,
-                    exchanges = history.len() + 1,
-                    context_used = tokens.unwrap_or(0),
-                    context_size = state.config.context_tokens,
-                    ttft_ms = measurement.ttft_ms.unwrap_or(0.0) as u64,
-                    total_ms = measurement.total_ms as u64,
-                    "turn finished"
-                );
-                state.history.lock().await.record(
-                    &session_key,
-                    &text,
-                    &measurement.text,
-                    tokens,
-                    Instant::now(),
-                );
-                let done =
-                    json!({"type": "done", "text": measurement.text, "session_id": session_key})
-                        .to_string();
-                let timing = json!({"type": "timing", "seconds": started.elapsed().as_secs_f64()})
-                    .to_string();
-                format!("{done}\n{timing}\n")
+        tokio::select! {
+            line = work => {
+                let _ = line_tx.send(line);
             }
-            Err(error) => {
-                json!({"type": "error", "error": format!("{error:#}")}).to_string() + "\n"
+            () = caller.closed() => {
+                tracing::info!(session = %session_key, "turn cancelled: the caller left");
             }
-        };
-        let _ = line_tx.send(line);
+        }
     });
 
     let body = stream::unfold(line_rx, |mut lines| async move {
@@ -183,6 +181,52 @@ async fn turn(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
         .header(header::CACHE_CONTROL, "no-cache")
         .body(Body::from_stream(body))
         .expect("static response headers are valid")
+}
+
+/// Records a finished turn and renders its closing NDJSON lines.
+async fn finish_turn(
+    state: &AppState,
+    session_key: &str,
+    text: &str,
+    exchanges: usize,
+    started: Instant,
+    result: anyhow::Result<tools::Turn>,
+) -> String {
+    match result {
+        Ok(turn) => {
+            let measurement = turn.measurement;
+            let tokens = measurement
+                .prompt_tokens
+                .zip(measurement.completion_tokens)
+                .map(|(prompt, completion)| (prompt + completion) as usize);
+            tracing::info!(
+                session = %session_key,
+                exchanges = exchanges + 1,
+                searched = !measurement.tool_calls.is_empty(),
+                context_used = tokens.unwrap_or(0),
+                context_size = state.config.context_tokens,
+                ttft_ms = measurement.ttft_ms.unwrap_or(0.0) as u64,
+                total_ms = measurement.total_ms as u64,
+                "turn finished"
+            );
+            // Search results are not kept in the history, so after a search
+            // the prompt size overstates it: estimate instead.
+            let history_tokens = tokens.filter(|_| measurement.tool_calls.is_empty());
+            state.history.lock().await.record(
+                session_key,
+                text,
+                &turn.answer,
+                history_tokens,
+                Instant::now(),
+            );
+            let done =
+                json!({"type": "done", "text": turn.spoken, "session_id": session_key}).to_string();
+            let timing =
+                json!({"type": "timing", "seconds": started.elapsed().as_secs_f64()}).to_string();
+            format!("{done}\n{timing}\n")
+        }
+        Err(error) => json!({"type": "error", "error": format!("{error:#}")}).to_string() + "\n",
+    }
 }
 
 fn bad_request(message: impl Into<String>) -> Response {
@@ -210,6 +254,7 @@ mod tests {
             enable_thinking: false,
             context_tokens: 4096,
             history_idle: std::time::Duration::from_secs(300),
+            search: None,
         }
     }
 

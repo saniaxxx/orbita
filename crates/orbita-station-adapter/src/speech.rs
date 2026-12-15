@@ -55,6 +55,12 @@ impl Sentences {
         }
         parts
     }
+
+    /// Everything held back so far: said before a phrase of the agent's own
+    /// so the order is kept.
+    pub fn take(&mut self) -> String {
+        std::mem::take(&mut self.buffer)
+    }
 }
 
 /// The reply without the part already spoken. `None` when `full` does not

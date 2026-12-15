@@ -1805,6 +1805,7 @@ dependencies = [
  "axum",
  "futures-util",
  "orbita-core",
+ "orbita-mcp-client",
  "reqwest 0.12.28",
  "serde",
  "serde_json",

@@ -33,7 +33,6 @@ use crate::core::Core;
 use crate::home::{HomeFastPath, HomeOutcome};
 use crate::nas::{NasConfirmations, NasController, NasIntent};
 use crate::schedule::{Commitment, Scheduler, choose_delivery, split_channel};
-use crate::search::SearchFastPath;
 use crate::sessions::StationSessions;
 use crate::speech;
 use crate::station::{Directive, StationFunctions, intent_action};
@@ -86,8 +85,6 @@ pub struct AppState {
     pub commands: Option<Arc<orbita_intents::catalogue::Catalogue>>,
     /// Fast path for TV power and volume; `None` leaves TV phrases to the core.
     pub tv: Option<Arc<TvFastPath>>,
-    /// Fast path for current-information questions through search MCP.
-    pub search: Option<Arc<SearchFastPath>>,
     /// Voice control of the NAS; `None` leaves NAS phrases to the core.
     pub nas: Option<Arc<NasController>>,
     /// Armed «выключи NAS» confirmations by conversation (`session_key`).
@@ -107,7 +104,6 @@ impl AppState {
             home: None,
             commands: None,
             tv: None,
-            search: None,
             nas: None,
             nas_confirm: NasConfirmations::default(),
         }
@@ -220,6 +216,16 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
                 let result = loop {
                     tokio::select! {
                         result = &mut turn => break result,
+                        // quasar drops the connection when the user speaks
+                        // again («стоп» or a new phrase): drop the turn too, so
+                        // the agent stops searching and generating.
+                        incoming = socket.recv() => match incoming {
+                            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
+                                info!(duid = %duid, "turn cancelled: the station left");
+                                return;
+                            }
+                            Some(Ok(_)) => {}
+                        },
                         part = early_rx.recv(), if early_open => match part {
                             Some(part) => {
                                 let response = json!({
@@ -502,10 +508,7 @@ async fn rules_turn(
     } else if let Some(result) = commitment_turn(state, functions, event).await {
         return Some(result);
     }
-    if let Some(result) = catalogue_turn(state, functions, event, dry_run).await {
-        return Some(result);
-    }
-    search_turn(state, event, dry_run).await
+    catalogue_turn(state, functions, event, dry_run).await
 }
 
 /// One parse of `commands.json` against the home devices, then the executor
@@ -614,42 +617,6 @@ async fn home_turn(
         first_part_ms: None,
         should_listen: false,
     })
-}
-
-/// Current-information questions through `orbita-mcp-search`, without the agent.
-async fn search_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Option<TurnResult> {
-    let search = state.search.as_ref()?;
-    if !search.looks_like(&event.text) {
-        return None;
-    }
-    if dry_run {
-        return Some(TurnResult {
-            text: "Проверка: поискала бы в интернете.".to_owned(),
-            directives: Vec::new(),
-            route: "search_dry_run",
-            first_part_ms: None,
-            should_listen: false,
-        });
-    }
-    match search.run(&event.text).await? {
-        Ok(text) => Some(TurnResult {
-            text,
-            directives: Vec::new(),
-            route: "search_intent",
-            first_part_ms: None,
-            should_listen: false,
-        }),
-        Err(error) => {
-            warn!(error = format!("{error:#}"), "search fast path failed");
-            Some(TurnResult {
-                text: "Не получилось найти.".to_owned(),
-                directives: Vec::new(),
-                route: "search_error",
-                first_part_ms: None,
-                should_listen: false,
-            })
-        }
-    }
 }
 
 /// TV power, volume and state from the catalogue; `orbita-tv` MCP resolves

@@ -10,6 +10,7 @@ pub mod history;
 pub mod llm;
 pub mod prompt;
 pub mod serve;
+pub mod tools;
 
 pub use config::Config;
 pub use llm::{Measurement, measure_once};
