@@ -52,6 +52,7 @@ impl TtlCache {
             }
             Some(_) => {
                 inner.entries.remove(key);
+                inner.order.retain(|queued| queued != key);
                 None
             }
             None => None,
@@ -127,6 +128,25 @@ mod tests {
         clock.advance(1_000);
         assert_eq!(cache.get("q"), None, "TTL expired");
         assert!(cache.is_empty(), "expired entry is dropped on read");
+    }
+
+    #[test]
+    fn reinserting_after_expiry_does_not_duplicate_the_eviction_order() {
+        let clock = Arc::new(MockClock::new(0));
+        let cache = TtlCache::new(Duration::from_secs(60), 2, clock.clone());
+        cache.insert("a", vec![result("u1")]);
+        clock.advance(40_000);
+        cache.insert("b", vec![result("u2")]);
+        clock.advance(21_000);
+        // `a` expired at 60s; reading it drops the key from the order too.
+        assert_eq!(cache.get("a"), None);
+        cache.insert("a", vec![result("u3")]);
+        cache.insert("c", vec![result("u4")]);
+
+        // `b` is the oldest live entry; the reinserted `a` must survive.
+        assert_eq!(cache.get("b"), None, "oldest live entry is evicted");
+        assert!(cache.get("a").is_some());
+        assert!(cache.get("c").is_some());
     }
 
     #[test]

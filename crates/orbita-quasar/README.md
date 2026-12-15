@@ -83,12 +83,12 @@ has no music queue.
 | `SQLITE_PATH` | `/var/lib/quasar-server/database.sqlite` | station storage |
 | `ALLOW_UPDATES` | `false` | update stubs |
 | `UPDATES_CONFIG_PATH` | `updates-config.yml` | update config path |
-| `PROCESSOR_BASIC_URL` | `http://localhost:8080` | processor `/process` base (`http` is rewritten to `ws`) |
+| `PROCESSOR_BASIC_URL` | `http://192.168.250.105:8081` | processor `/process` base (`http` is rewritten to `ws`) |
 | `PROCESSOR_TIMEOUT_MS` | `25000` | connect + turn timeout |
-| `STT_GIGAAM_URL` | `ws://10.0.3.137:8080` | GigaAM streaming ASR |
+| `STT_GIGAAM_URL` | `ws://192.168.250.105:8006` | GigaAM streaming ASR |
 | `STT_CONNECT_TIMEOUT_MS` | `5000` | ASR connect timeout |
 | `STT_FINAL_TIMEOUT_MS` | `3000` | grace period for the final transcript after input closes |
-| `TTS_OPENAI_BASE_URL` | `http://10.0.3.137:8000` | OpenAI-compatible TTS base |
+| `TTS_OPENAI_BASE_URL` | `http://192.168.250.105:9172` | OpenAI-compatible TTS base |
 | `TTS_OPENAI_API_KEY` | empty | bearer token for TTS |
 | `TTS_OPENAI_MODEL` | empty | TTS model name |
 | `TTS_OPENAI_SPEED` | `1.0` | TTS speed |

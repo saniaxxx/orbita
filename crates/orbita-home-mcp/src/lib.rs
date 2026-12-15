@@ -9,7 +9,7 @@ mod fake;
 mod real;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -127,14 +127,21 @@ struct CachedResponse {
 }
 
 #[derive(Debug, Default)]
+struct CacheState {
+    responses: HashMap<String, CachedResponse>,
+    /// Insertion order for deterministic eviction beyond 1024 entries.
+    order: VecDeque<String>,
+}
+
+#[derive(Debug, Default)]
 struct CommandCache {
-    responses: Mutex<HashMap<String, CachedResponse>>,
+    state: Mutex<CacheState>,
 }
 
 impl CommandCache {
     fn check(&self, params: &CommandParams, fingerprint: &str) -> Option<CommandResult> {
-        let responses = self.responses.lock().unwrap_or_else(|e| e.into_inner());
-        let cached = responses.get(&params.request_id)?;
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = state.responses.get(&params.request_id)?;
         if cached.fingerprint == fingerprint {
             return Some(cached.result.clone());
         }
@@ -152,19 +159,55 @@ impl CommandCache {
         if result.status == CommandStatus::Failed {
             return;
         }
-        let mut responses = self.responses.lock().unwrap_or_else(|e| e.into_inner());
-        responses.insert(
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.responses.contains_key(&params.request_id) {
+            state.order.push_back(params.request_id.clone());
+        }
+        state.responses.insert(
             params.request_id.clone(),
             CachedResponse {
                 fingerprint,
                 result: result.clone(),
             },
         );
-        while responses.len() > 1024 {
-            if let Some(key) = responses.keys().next().cloned() {
-                responses.remove(&key);
-            }
+        while state.responses.len() > 1024 {
+            let Some(key) = state.order.pop_front() else {
+                break;
+            };
+            state.responses.remove(&key);
         }
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn evicts_the_oldest_cached_response_deterministically() {
+        let cache = CommandCache::default();
+        let result = CommandResult {
+            status: CommandStatus::Executed,
+            device: "d".into(),
+            capability: "c".into(),
+            state: None,
+            reason: None,
+            simulated: false,
+        };
+        let params = |request_id: &str| CommandParams {
+            device_id: "d".into(),
+            capability: "c".into(),
+            value: json!(true),
+            request_id: request_id.into(),
+            confirm: None,
+        };
+        for index in 0..1025 {
+            let id = format!("req-{index}");
+            cache.remember(&params(&id), format!("fp-{index}"), &result);
+        }
+        assert!(cache.check(&params("req-0"), "fp-0").is_none());
+        assert!(cache.check(&params("req-1"), "fp-1").is_some());
+        assert!(cache.check(&params("req-1024"), "fp-1024").is_some());
     }
 }
 

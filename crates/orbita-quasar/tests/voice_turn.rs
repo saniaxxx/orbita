@@ -587,6 +587,7 @@ async fn voice_turn_end_to_end() {
     let mut tts_streams = Vec::new();
     let mut audio = Vec::new();
     let mut closes = Vec::new();
+    let mut pushes = Vec::new();
 
     while Instant::now() < deadline {
         let Some(message) = next_received(&mut socket, Duration::from_millis(500)).await else {
@@ -603,14 +604,15 @@ async fn voice_turn_end_to_end() {
             Received::Audio { stream_id, bytes } => audio.push((stream_id, bytes)),
             Received::Close(control) => {
                 closes.push(control.stream_id);
-                // The finished response follows the single close.
-                if let Some(Received::Alice(response)) =
+                // The finished answer's directives follow the single close.
+                if let Some(Received::Push(push)) =
                     next_received(&mut socket, Duration::from_millis(500)).await
                 {
-                    alice = Some(*response);
+                    pushes.push(push);
                 }
                 break;
             }
+            Received::Push(push) => pushes.push(push),
             _ => {}
         }
     }
@@ -639,6 +641,15 @@ async fn voice_turn_end_to_end() {
     );
     let names = directive_names(&alice);
     assert_eq!(names, ["tts_play_placeholder"]);
+    // Directives reported with the finished response are pushed rather than
+    // silently dropped (one AliceResponse per turn still holds).
+    assert_eq!(pushes.len(), 1, "finished answer directives are pushed");
+    let pushed: Vec<&str> = pushes[0]
+        .directives
+        .iter()
+        .map(|directive| directive.name.as_str())
+        .collect();
+    assert_eq!(pushed, ["sound_set_level"]);
 
     // The adapter sent two parts: "Готово." and "Всё сделано." — one stream.
     assert_eq!(tts_streams, [Some(1025)]);

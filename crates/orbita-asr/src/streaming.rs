@@ -88,8 +88,8 @@ impl StreamingAsrSession {
         // Recognition then uses RECOGNIZE_GAIN (default 1), so the model sees
         // the same samples as the detector.
         let audio = apply_input_gain(pcm16, self.config.input_gain);
-        self.full_audio_chunks.push(audio.clone());
         self.vad.add_audio(&audio);
+        self.full_audio_chunks.push(audio);
         self.vad.process_available_audio(false);
         self.events_after_vad_update(false, "final_flush").await
     }

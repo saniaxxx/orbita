@@ -18,16 +18,22 @@ pub struct Config {
     pub history_idle: std::time::Duration,
 }
 
+/// Defaults match the stand (`deploy/env/llm.env` on CT113): llama-server on
+/// localhost with the Nemotron model and its 65536-token context.
+const DEFAULT_LLM_BASE_URL: &str = "http://127.0.0.1:8091/v1";
+const DEFAULT_LLM_MODEL: &str = "Nemotron-3.5-Bolt-E4B-Heretic";
+const DEFAULT_LLM_CTX_SIZE: usize = 65_536;
+
 impl Config {
     pub fn from_env() -> Result<Self> {
         let base_url = std::env::var("LLM_BASE_URL")
             .ok()
             .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "http://192.168.250.102:8090/v1".to_owned());
+            .unwrap_or_else(|| DEFAULT_LLM_BASE_URL.to_owned());
         let model = std::env::var("LLM_MODEL")
             .ok()
             .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "qwen3.5-9b-q4km".to_owned());
+            .unwrap_or_else(|| DEFAULT_LLM_MODEL.to_owned());
         let api_key = std::env::var("LLM_API_KEY")
             .ok()
             .filter(|value| !value.is_empty());
@@ -45,7 +51,7 @@ impl Config {
                 .as_deref(),
             Some("1" | "true" | "yes" | "on")
         );
-        let context_tokens = env_number("LLM_CTX_SIZE", 4096)?;
+        let context_tokens = env_number("LLM_CTX_SIZE", DEFAULT_LLM_CTX_SIZE)?;
         let history_idle =
             std::time::Duration::from_secs(env_number("AGENT_HISTORY_IDLE_SECS", 86_400)?);
         Ok(Self {
@@ -83,6 +89,13 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defaults_match_the_stand_environment() {
+        assert_eq!(DEFAULT_LLM_BASE_URL, "http://127.0.0.1:8091/v1");
+        assert_eq!(DEFAULT_LLM_MODEL, "Nemotron-3.5-Bolt-E4B-Heretic");
+        assert_eq!(DEFAULT_LLM_CTX_SIZE, 65_536);
+    }
 
     #[test]
     fn chat_url_does_not_double_slash() {

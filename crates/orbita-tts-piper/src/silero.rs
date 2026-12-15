@@ -4,8 +4,11 @@
 //! accentor. The ngram lookup stays in Rust; ONNX runs the embedding bag + MLP
 //! and the BERT encoder.
 
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::LazyLock,
+};
 
 use anyhow::{Context, Result};
 use fancy_regex::Regex as FancyRegex;
@@ -17,6 +20,32 @@ use unicode_categories::UnicodeCategories;
 
 const STRESS: char = '+';
 const VOWELS: &str = "аоуыэиеяёю";
+
+static WORD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[А-Яа-яЁё+]+").unwrap());
+static CLEAN_REMOVE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[^a-zA-Zа-яА-ЯёЁ0-9\s.!?,\-]").unwrap());
+static SPACES_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
+static DOUBLE_DASH_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-{2,}").unwrap());
+static SPACE_BEFORE_PUNCT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\s+([.,!?])").unwrap());
+static PUNCT_SPACE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"([.,!?])(\S)").unwrap());
+static TOKENIZE_SPLIT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"([\s.,!?;:<>=()/\\]+)").unwrap());
+static TOKENIZE_COND_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^А-Яа-яёЁ]").unwrap());
+static NUMBER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?:ноль|од(?:ин|на|но|ну)|дв(?:а|е|ести)|три|четыре|пять|шесть|семь|восемь|девять|десять|\w+надцать|двадцать|тридцать|сорок|пятьдесят|шестьдесят|семьдесят|восемьдесят|девяносто|сто|триста|четыреста|\w+сот|тысяч\w*|миллион\w*|миллиард\w*|полтора|полторы)$",
+    )
+    .unwrap()
+});
+static CURRENCY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:руб|доллар|евро|копе|юан|бакс|тенге|фунт|франк|йен|лир|гривн)\w*$").unwrap()
+});
+static STRESS_TOKEN_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\w+]+|[^\w+]+").unwrap());
+static PRE_MARK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(ни|до)(\s+)хрена\b").unwrap());
 
 #[derive(Deserialize)]
 struct TokenizerJson {
@@ -160,8 +189,7 @@ impl Silero {
 
     // ------------------------------------------------------------ homosolver
     fn homosolver(&mut self, sentence: &str) -> String {
-        let pattern = Regex::new(r"[А-Яа-яЁё+]+").unwrap();
-        let tagged: Vec<(usize, usize, String, String, Option<String>, Option<String>)> = pattern
+        let tagged: Vec<(usize, usize, String, String, Option<String>, Option<String>)> = WORD_RE
             .find_iter(sentence)
             .filter(|m| m.as_str().chars().any(|c| c != STRESS))
             .map(|m| {
@@ -518,22 +546,16 @@ fn group_names(pattern: &str) -> Vec<String> {
 }
 
 fn clean_window(text: &str, is_start: bool) -> String {
-    let remove_extra = Regex::new(r"[^a-zA-Zа-яА-ЯёЁ0-9\s.!?,\-]").unwrap();
-    let spaces = Regex::new(r"\s+").unwrap();
-    let double_dash = Regex::new(r"-{2,}").unwrap();
-    let space_before = Regex::new(r"\s+([.,!?])").unwrap();
-    let punct_space = Regex::new(r"([.,!?])(\S)").unwrap();
-
-    let mut text = remove_extra.replace_all(text, "").into_owned();
-    text = spaces.replace_all(&text, " ").into_owned();
-    text = double_dash.replace_all(&text, " - ").into_owned();
+    let mut text = CLEAN_REMOVE_RE.replace_all(text, "").into_owned();
+    text = SPACES_RE.replace_all(&text, " ").into_owned();
+    text = DOUBLE_DASH_RE.replace_all(&text, " - ").into_owned();
     text = collapse_repeats(&text, |c| matches!(c, '.' | '!' | '?'));
     text = collapse_repeats(&text, |c| c == ',');
-    text = space_before.replace_all(&text, "$1").into_owned();
+    text = SPACE_BEFORE_PUNCT_RE.replace_all(&text, "$1").into_owned();
     text = collapse_repeats(&text, |c| matches!(c, '.' | '!' | '?'));
     text = collapse_repeats(&text, |c| c == ',');
-    text = punct_space.replace_all(&text, "$1 $2").into_owned();
-    text = spaces.replace_all(&text, " ").trim().to_string();
+    text = PUNCT_SPACE_RE.replace_all(&text, "$1 $2").into_owned();
+    text = SPACES_RE.replace_all(&text, " ").trim().to_string();
 
     if is_start {
         let trimmed = text.trim_start_matches([' ', '.', ',', '!', '?', '-']);
@@ -649,24 +671,34 @@ fn wordpiece(token: &str, vocab: &HashMap<String, u32>, unk: u32) -> Vec<u32> {
 }
 
 fn tokenize(sentence: &str) -> (Vec<String>, Vec<String>, Vec<bool>) {
-    let split = Regex::new(r"([\s.,!?;:<>=()/\\]+)").unwrap();
-    let cond = Regex::new(r"[^А-Яа-яёЁ]").unwrap();
     let mut tokens = Vec::new();
     let mut clean = Vec::new();
     let mut mask = Vec::new();
     let mut last = 0;
-    for m in split.find_iter(sentence) {
+    for m in TOKENIZE_SPLIT_RE.find_iter(sentence) {
         push_token(
             &sentence[last..m.start()],
-            &cond,
+            &TOKENIZE_COND_RE,
             &mut tokens,
             &mut clean,
             &mut mask,
         );
-        push_token(m.as_str(), &cond, &mut tokens, &mut clean, &mut mask);
+        push_token(
+            m.as_str(),
+            &TOKENIZE_COND_RE,
+            &mut tokens,
+            &mut clean,
+            &mut mask,
+        );
         last = m.end();
     }
-    push_token(&sentence[last..], &cond, &mut tokens, &mut clean, &mut mask);
+    push_token(
+        &sentence[last..],
+        &TOKENIZE_COND_RE,
+        &mut tokens,
+        &mut clean,
+        &mut mask,
+    );
     (tokens, clean, mask)
 }
 
@@ -961,26 +993,19 @@ fn is_number(word: &str) -> bool {
     if word.chars().all(|c| c.is_ascii_digit()) && !word.is_empty() {
         return true;
     }
-    let re = Regex::new(
-        r"^(?:ноль|од(?:ин|на|но|ну)|дв(?:а|е|ести)|три|четыре|пять|шесть|семь|восемь|девять|десять|\w+надцать|двадцать|тридцать|сорок|пятьдесят|шестьдесят|семьдесят|восемьдесят|девяносто|сто|триста|четыреста|\w+сот|тысяч\w*|миллион\w*|миллиард\w*|полтора|полторы)$",
-    )
-    .unwrap();
-    re.is_match(word)
+    NUMBER_RE.is_match(word)
 }
 
 fn is_currency(word: &str) -> bool {
-    let re = Regex::new(r"^(?:руб|доллар|евро|копе|юан|бакс|тенге|фунт|франк|йен|лир|гривн)\w*$")
-        .unwrap();
-    re.is_match(word)
+    CURRENCY_RE.is_match(word)
 }
 
 fn fix_stress(text: &str, stressed: &str) -> String {
-    let token_re = Regex::new(r"[\w+]+|[^\w+]+").unwrap();
-    let tin: Vec<String> = token_re
+    let tin: Vec<String> = STRESS_TOKEN_RE
         .find_iter(text)
         .map(|m| m.as_str().to_string())
         .collect();
-    let tout: Vec<String> = token_re
+    let tout: Vec<String> = STRESS_TOKEN_RE
         .find_iter(stressed)
         .map(|m| m.as_str().to_string())
         .collect();
@@ -1190,6 +1215,5 @@ pub fn mask_espeak_phrases(text: &str, phrases: &[String]) -> String {
 }
 
 pub fn pre_mark(text: &str) -> String {
-    let re = Regex::new(r"(?i)\b(ни|до)(\s+)хрена\b").unwrap();
-    re.replace_all(text, "$1$2хрен+а").into_owned()
+    PRE_MARK_RE.replace_all(text, "$1$2хрен+а").into_owned()
 }

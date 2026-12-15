@@ -160,10 +160,22 @@ async fn run_event_loop(mut eventloop: EventLoop, home: Arc<Home>, publisher: Ar
 }
 
 fn parse_url(url: &str) -> Result<(String, u16), HomeError> {
-    let rest = url
+    let rest = if let Some(rest) = url
         .strip_prefix("mqtt://")
         .or_else(|| url.strip_prefix("tcp://"))
-        .unwrap_or(url);
+    {
+        rest
+    } else if url.starts_with("mqtts://") {
+        return Err(HomeError::Config(format!(
+            "mqtts:// (TLS) is not supported; use mqtt:// or tcp://, got {url}"
+        )));
+    } else if url.contains("://") {
+        return Err(HomeError::Config(format!(
+            "unsupported mqtt url scheme; use mqtt:// or tcp://, got {url}"
+        )));
+    } else {
+        url
+    };
     let (host, port) = rest
         .rsplit_once(':')
         .ok_or_else(|| HomeError::Config(format!("mqtt url needs host:port, got {url}")))?;
@@ -188,5 +200,7 @@ mod tests {
             ("broker".to_owned(), 1884)
         );
         assert!(parse_url("mqtt://localhost").is_err());
+        let error = parse_url("mqtts://broker:8883").expect_err("TLS is not supported");
+        assert!(error.to_string().contains("mqtts://"), "{error}");
     }
 }

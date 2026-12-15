@@ -5,8 +5,7 @@
 //! adapter splits the first sentence out of the deltas and starts TTS without
 //! waiting for the rest of the reply.
 
-use std::sync::Arc;
-use std::time::Instant;
+use std::{collections::HashMap, sync::Arc, time::Instant};
 
 use anyhow::{Context, Result};
 use axum::body::{Body, Bytes};
@@ -26,6 +25,9 @@ use crate::llm::measure_streaming;
 pub struct AppState {
     config: Config,
     history: tokio::sync::Mutex<History>,
+    /// One turn at a time per session: a second phrase waits for the first
+    /// LLM turn and its history record instead of interleaving.
+    session_turns: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl AppState {
@@ -38,7 +40,23 @@ impl AppState {
         Self {
             config,
             history: tokio::sync::Mutex::new(history),
+            session_turns: std::sync::Mutex::new(HashMap::new()),
         }
+    }
+
+    fn session_turn_lock(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self
+            .session_turns
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // Drop entries no turn holds or waits on; the map does not grow with
+        // every rotating idle session key.
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+        Arc::clone(
+            locks
+                .entry(key.to_owned())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
     }
 }
 
@@ -106,12 +124,14 @@ async fn turn(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
         }
     });
 
-    let history = {
-        let mut history = state.history.lock().await;
-        history.pairs(&session_key, &text, Instant::now())
-    };
+    let turn_lock = state.session_turn_lock(&session_key);
 
     tokio::spawn(async move {
+        let _turn_guard = turn_lock.lock_owned().await;
+        let history = {
+            let mut history = state.history.lock().await;
+            history.pairs(&session_key, &text, Instant::now())
+        };
         let result = measure_streaming(&state.config, &text, &history, &delta_tx).await;
         drop(delta_tx);
         let _ = forwarder.await;
@@ -171,4 +191,50 @@ fn bad_request(message: impl Into<String>) -> Response {
         Json(json!({"error": message.into()})),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+
+    fn test_config() -> Config {
+        Config {
+            base_url: "http://127.0.0.1:8091/v1".into(),
+            model: "test".into(),
+            api_key: None,
+            max_tokens: 64,
+            temperature: 0.0,
+            system_prompt: String::new(),
+            enable_thinking: false,
+            context_tokens: 4096,
+            history_idle: std::time::Duration::from_secs(300),
+        }
+    }
+
+    #[tokio::test]
+    async fn turns_of_one_session_are_serialized() {
+        let state = Arc::new(AppState::new(test_config()));
+        let first_lock = state.session_turn_lock("s");
+        let guard = first_lock.lock_owned().await;
+
+        let acquired = Arc::new(AtomicBool::new(false));
+        let state_second = Arc::clone(&state);
+        let acquired_second = Arc::clone(&acquired);
+        let handle = tokio::spawn(async move {
+            let lock = state_second.session_turn_lock("s");
+            let _guard = lock.lock_owned().await;
+            acquired_second.store(true, Ordering::SeqCst);
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(!acquired.load(Ordering::SeqCst), "second turn must wait");
+
+        let other = state.session_turn_lock("other");
+        assert!(other.try_lock().is_ok(), "another session is not blocked");
+
+        drop(guard);
+        handle.await.unwrap();
+        assert!(acquired.load(Ordering::SeqCst));
+    }
 }

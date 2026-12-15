@@ -23,8 +23,9 @@ pub const SAMPLE_RATE: u32 = 16_000;
 
 const OGG_MAGIC: &[u8; 4] = b"OggS";
 const OGG_HEADER_LEN: usize = 27;
-/// Opus packets are at most 120 ms; at 16 kHz that is 1920 samples. Keep a
-/// comfortable upper bound for malformed or future packets.
+/// Opus packets are at most 120 ms; at 16 kHz that is 1920 samples. 5760 is a
+/// comfortable 3× upper bound (360 ms at 16 kHz, the 120 ms limit at 48 kHz)
+/// for malformed or future packets.
 const MAX_DECODED_SAMPLES: usize = 5760;
 
 /// A binary AAPI frame with the stream id already split off.

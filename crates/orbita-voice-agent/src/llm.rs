@@ -1,4 +1,7 @@
-use std::time::Instant;
+use std::{
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
@@ -73,10 +76,7 @@ async fn measure_with(
         "chat_template_kwargs": {"enable_thinking": config.enable_thinking},
     });
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(180))
-        .build()
-        .context("building the HTTP client")?;
+    let client = http_client()?;
     let started = Instant::now();
     let mut request = client.post(config.chat_url()).json(&body);
     if let Some(key) = config.api_key.as_deref() {
@@ -94,28 +94,80 @@ async fn measure_with(
     let mut pending = Vec::new();
     while let Some(chunk) = stream.next().await {
         pending.extend_from_slice(&chunk.context("reading the SSE stream")?);
-        while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
-            let line: Vec<u8> = pending.drain(..=end).collect();
-            let line = String::from_utf8_lossy(&line);
-            let Some(data) = line.trim().strip_prefix("data:") else {
-                continue;
-            };
-            let data = data.trim();
-            if data == "[DONE]" {
+        while let Some((end, separator)) = sse_line_end(&pending) {
+            let line: Vec<u8> = pending.drain(..end + separator).collect();
+            if handle_sse_line(&line[..end], &mut state, deltas) {
                 return Ok(finish(state, started));
-            }
-            let Ok(value) = serde_json::from_str::<Value>(data) else {
-                continue;
-            };
-            let content = apply_chunk(&value, &mut state);
-            if let Some(deltas) = deltas
-                && !content.is_empty()
-            {
-                let _ = deltas.send(content.to_owned());
             }
         }
     }
+    if !pending.is_empty() && handle_sse_line(&pending, &mut state, deltas) {
+        return Ok(finish(state, started));
+    }
     Ok(finish(state, started))
+}
+
+const HTTP_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// One shared HTTP client: building a client per turn allocates a new
+/// connection pool and TLS configuration every time.
+fn http_client() -> Result<reqwest::Client> {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let built = reqwest::Client::builder()
+        .timeout(HTTP_TIMEOUT)
+        .build()
+        .context("building the HTTP client")?;
+    let _ = CLIENT.set(built.clone());
+    Ok(CLIENT.get().cloned().unwrap_or(built))
+}
+
+/// Finds the next SSE line terminator: `\n`, `\r\n` or `\r`. A trailing `\r`
+/// is held until the next chunk so a `\r\n` split across chunks is one
+/// separator.
+fn sse_line_end(pending: &[u8]) -> Option<(usize, usize)> {
+    for (index, byte) in pending.iter().enumerate() {
+        match byte {
+            b'\n' => return Some((index, 1)),
+            b'\r' => {
+                return match pending.get(index + 1) {
+                    Some(b'\n') => Some((index, 2)),
+                    Some(_) => Some((index, 1)),
+                    None => None,
+                };
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Handles one SSE line. Returns `true` for the `[DONE]` marker.
+fn handle_sse_line(
+    line: &[u8],
+    state: &mut StreamState,
+    deltas: Option<&mpsc::UnboundedSender<String>>,
+) -> bool {
+    let line = String::from_utf8_lossy(line);
+    let Some(data) = line.trim().strip_prefix("data:") else {
+        return false;
+    };
+    let data = data.trim();
+    if data == "[DONE]" {
+        return true;
+    }
+    let Ok(value) = serde_json::from_str::<Value>(data) else {
+        return false;
+    };
+    let content = apply_chunk(&value, state);
+    if let Some(deltas) = deltas
+        && !content.is_empty()
+    {
+        let _ = deltas.send(content.to_owned());
+    }
+    false
 }
 
 /// Applies one SSE payload and returns the content delta it carried.
@@ -131,26 +183,29 @@ fn apply_chunk<'a>(value: &'a Value, state: &mut StreamState) -> &'a str {
     let Some(choices) = value.get("choices").and_then(Value::as_array) else {
         return "";
     };
-    let mut content = "";
-    for choice in choices {
-        let Some(delta) = choice.pointer("/delta") else {
-            continue;
-        };
-        let part = delta
-            .get("content")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let reasoning = delta
-            .get("reasoning_content")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if !part.is_empty() || !reasoning.is_empty() {
-            state.first_delta.get_or_insert_with(Instant::now);
-        }
-        state.text.push_str(part);
-        content = part;
+    let choice = choices
+        .iter()
+        .find(|choice| choice.get("index").and_then(Value::as_u64) == Some(0))
+        .or_else(|| choices.first());
+    let Some(choice) = choice else {
+        return "";
+    };
+    let Some(delta) = choice.pointer("/delta") else {
+        return "";
+    };
+    let part = delta
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let reasoning = delta
+        .get("reasoning_content")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !part.is_empty() || !reasoning.is_empty() {
+        state.first_delta.get_or_insert_with(Instant::now);
     }
-    content
+    state.text.push_str(part);
+    part
 }
 
 fn finish(state: StreamState, started: Instant) -> Measurement {
@@ -192,6 +247,26 @@ mod tests {
         );
         assert_eq!(state.prompt_tokens, Some(42));
         assert_eq!(state.completion_tokens, Some(3));
+    }
+
+    #[test]
+    fn sse_line_end_accepts_lf_crlf_and_cr() {
+        assert_eq!(sse_line_end(b"data: x\nrest"), Some((7, 1)));
+        assert_eq!(sse_line_end(b"data: x\r\nrest"), Some((7, 2)));
+        assert_eq!(sse_line_end(b"data: x\rrest"), Some((7, 1)));
+        assert_eq!(sse_line_end(b"data: x\r"), None);
+    }
+
+    #[test]
+    fn only_choice_zero_is_applied() {
+        let mut state = StreamState::default();
+        let chunk = json!({"choices": [
+            {"index": 0, "delta": {"content": "А"}},
+            {"index": 1, "delta": {"content": "Б"}}
+        ]});
+        let delta = apply_chunk(&chunk, &mut state);
+        assert_eq!(delta, "А");
+        assert_eq!(state.text, "А");
     }
 
     #[test]

@@ -299,9 +299,11 @@ impl Home {
         })
     }
 
-    /// Availability for safety checks: `meta/error` or no reported value.
-    /// Age is deliberately ignored: Wiren Board keeps state retained and
-    /// publishes only on change, so a 30 s quiet period is normal.
+    /// Availability for safety checks: same rule as [`Self::device_view`] —
+    /// `meta/error`, or a device with readable capabilities where no readable
+    /// value has been reported. Age is deliberately ignored: Wiren Board keeps
+    /// state retained and publishes only on change, so a 30 s quiet period is
+    /// normal.
     fn device_unavailable(&self, device: &DeviceConfig) -> bool {
         let states = self.states.read().unwrap_or_else(|e| e.into_inner());
         let Some(state) = states.get(&device.id) else {
@@ -310,11 +312,12 @@ impl Home {
         if state.error.is_some() {
             return true;
         }
-        device
+        let has_readable = device.capabilities.iter().any(|cap| cap.readable);
+        let any_readable_value = device
             .capabilities
             .iter()
-            .filter(|cap| cap.readable)
-            .any(|cap| !state.values.contains_key(&cap.name))
+            .any(|cap| cap.readable && state.values.contains_key(&cap.name));
+        has_readable && !any_readable_value
     }
 
     fn check_rate(&self, key: &str) -> Result<(), HomeError> {
@@ -632,6 +635,33 @@ mod tests {
         assert_eq!(change.device_id(), "light");
         assert_eq!(change.capability(), Some("on_off"));
         assert_eq!(change.value(), Some("1"));
+    }
+
+    #[tokio::test]
+    async fn one_reported_readable_capability_makes_the_device_available() {
+        let mut config = config(Risk::Dangerous, 60);
+        config.devices[0]
+            .capabilities
+            .push(capability("second", Risk::Dangerous));
+        let home = Home::new(
+            Arc::new(config),
+            Arc::new(FakePublisher::default()),
+            Arc::new(FakeClock::new()),
+        )
+        .unwrap();
+        home.ingest("/devices/wb/controls/on_off", b"0");
+        let view = home.get("light").unwrap();
+        assert!(view.available);
+        assert!(!view.capabilities[1].available);
+
+        let request = action("light", "on_off", Action::OnOff { on: true });
+        assert!(
+            matches!(
+                home.apply(&request, None).await,
+                Err(HomeError::NeedsGrant(_))
+            ),
+            "the device is available; the action needs a grant, not an unavailability denial"
+        );
     }
 
     #[tokio::test]

@@ -86,8 +86,13 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
 
         match message {
             Message::Binary(bytes) => {
-                let (pairs, _) = bytes[..].as_chunks::<2>();
-                let pcm: Vec<i16> = pairs.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
+                let Some(pcm) = pcm_from_bytes(&bytes) else {
+                    tracing::warn!(
+                        bytes = bytes.len(),
+                        "odd PCM16 frame length; dropping the malformed frame"
+                    );
+                    continue;
+                };
                 let mut final_seen = false;
                 for event in session.add_audio(&pcm).await {
                     let AsrEvent::Transcript(transcript) = event else {
@@ -127,5 +132,28 @@ fn new_session(state: &AppState) -> Option<StreamingAsrSession> {
             tracing::error!(%error, "cannot create the VAD detector");
             None
         }
+    }
+}
+
+/// Converts a PCM16 little-endian binary frame. An odd byte count cannot be a
+/// whole sample: the frame is malformed and dropped instead of silently losing
+/// the trailing byte.
+fn pcm_from_bytes(bytes: &[u8]) -> Option<Vec<i16>> {
+    let (pairs, remainder) = bytes.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    Some(pairs.iter().map(|pair| i16::from_le_bytes(*pair)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pcm_frame_requires_whole_samples() {
+        assert_eq!(pcm_from_bytes(&[1, 0, 2, 0]), Some(vec![1, 2]));
+        assert_eq!(pcm_from_bytes(&[1, 0, 2]), None);
+        assert_eq!(pcm_from_bytes(&[]), Some(Vec::new()));
     }
 }

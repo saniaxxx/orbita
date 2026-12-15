@@ -150,6 +150,7 @@ impl DeviceConnection for UniproxyDeviceConnection {
                 false,
                 directives::tts_semantic_frame(text),
             )],
+            "",
         );
         Ok(())
     }
@@ -157,7 +158,7 @@ impl DeviceConnection for UniproxyDeviceConnection {
     async fn push_raw(&self, directive: &Value) -> Result<(), String> {
         let directive = directive_from_json(directive)
             .ok_or_else(|| "invalid raw AAPI directive".to_owned())?;
-        send_push(&self.out, &[directive]);
+        send_push(&self.out, &[directive], "");
         Ok(())
     }
 
@@ -172,7 +173,7 @@ impl DeviceConnection for UniproxyDeviceConnection {
                 converted.push(directive);
             }
         }
-        send_push(&self.out, &converted);
+        send_push(&self.out, &converted, "");
         Ok(())
     }
 
@@ -181,7 +182,7 @@ impl DeviceConnection for UniproxyDeviceConnection {
     }
 }
 
-fn send_push(out: &Outgoing, directives: &[TDirective]) {
+fn send_push(out: &Outgoing, directives: &[TDirective], reference_message_id: &str) {
     let push = orbita_proto::n_alice::n_alice_api::TPush {
         push_ids: vec![Uuid::new_v4().to_string()],
         directives: directives.to_vec(),
@@ -192,6 +193,7 @@ fn send_push(out: &Outgoing, directives: &[TDirective]) {
         message: Some(ServerMessage::Event(ServerEvent {
             header: Some(TEventHeader {
                 message_id: Uuid::new_v4().to_string(),
+                ref_message_id: reference_message_id.to_owned(),
                 ..Default::default()
             }),
             event: Some(ServerEventKind::Push(push)),
@@ -868,8 +870,9 @@ async fn run_turn(
     // stream per turn, so the parts share it: the stream is opened with the
     // first part, each next part's audio is appended as it arrives, and one
     // close ends the answer. The early `AliceResponse` carries the first
-    // part; the finished one (full text, directives, `shouldListen`) follows
-    // after the close.
+    // part; the finished answer's directives are pushed after the close so
+    // they are not lost when the processor only reports them with the final
+    // response.
     // Speech texts are private: they are logged at debug level only.
     tracing::debug!(request_id = %refs.request_id, question = %text, "turn started");
     let started = std::time::Instant::now();
@@ -988,6 +991,14 @@ async fn run_turn(
         if let Some(id) = stream_id {
             send_tts_close(out, id);
         }
+        let converted = convert_directives(&answer.directives, context);
+        if !converted.is_empty() {
+            tracing::info!(
+                directives = converted.len(),
+                "streamed answer directives pushed"
+            );
+            send_push(out, &converted, &refs.reference_message_id);
+        }
         tracing::info!(
             elapsed_ms = started.elapsed().as_millis(),
             parts = answer.parts.len(),
@@ -1019,6 +1030,13 @@ fn log_audio(stream_id: i64, text: &str, audio: &[u8]) {
     tracing::debug!(stream_id, speech = %text, "spoken text");
 }
 
+fn convert_directives(calls: &[DirectiveCall], context: &DirectiveContext) -> Vec<TDirective> {
+    calls
+        .iter()
+        .filter_map(|call| directives::convert(call, context))
+        .collect()
+}
+
 async fn deliver_answer(
     config: &Config,
     out: &Outgoing,
@@ -1027,11 +1045,7 @@ async fn deliver_answer(
     refs: &AnswerRefs,
     context: &DirectiveContext,
 ) {
-    let mut directives: Vec<TDirective> = answer
-        .directives
-        .iter()
-        .filter_map(|call| directives::convert(call, context))
-        .collect();
+    let mut directives = convert_directives(&answer.directives, context);
     directives.push(directives::tts_play_placeholder(None));
 
     send_alice_response(out, &answer.text, &directives, answer.should_listen, refs);
