@@ -34,6 +34,10 @@ pub struct Catalogue {
     /// Whole phrases that stop the station: «стоп», «хватит», «замолчи».
     #[serde(default)]
     pub stop_phrases: Vec<String>,
+    /// The kind meant when a phrase names a room and an action but no device:
+    /// «выключи кухню» is the light.
+    #[serde(default)]
+    pub room_kind: Option<String>,
     /// Answers to «Выключить NAS?»: whole phrases, «пожалуйста» aside.
     #[serde(default)]
     pub confirm_yes: Vec<String>,
@@ -254,7 +258,14 @@ impl Catalogue {
         let kinds = self.strong(kinds);
         let (kind_name, bare_only) = match kinds.as_slice() {
             [one] => (*one, false),
-            [] => (self.bare_kind(&tokens)?, true),
+            [] => match self.bare_kind(&tokens) {
+                Some(kind) => (kind, true),
+                // «выключи кухню»: a room and no device word.
+                None if !self.find_rooms(&tokens, devices).is_empty() => {
+                    (self.room_kind.as_deref()?, false)
+                }
+                None => return None,
+            },
             // «включи свет и телевизор»: the agent decides.
             _ => return None,
         };
@@ -969,6 +980,21 @@ mod tests {
         assert_eq!(catalogue.confirmation("отмена"), Some(false));
         assert_eq!(catalogue.confirmation("не выключай NAS"), Some(false));
         assert_eq!(catalogue.confirmation("расскажи сказку"), None);
+    }
+
+    #[test]
+    fn a_room_without_a_device_word_is_its_light() {
+        assert_eq!(ids("выключи кухню").unwrap(), ["wb-mr6cv3_124_k2"]);
+        assert_eq!(ids("выключи кухня.").unwrap(), ["wb-mr6cv3_124_k2"]);
+        assert_eq!(
+            ids("выключи сейчас на кухне").unwrap(),
+            ["wb-mr6cv3_124_k2"]
+        );
+        assert_eq!(ids("включи коридор").unwrap(), ["wb-mdm3_169_k1"]);
+        assert_eq!(ids("включи весь второй этаж"), None);
+        assert_eq!(ids("расскажи про кухню"), None);
+        assert_eq!(ids("включи музыку на кухне"), None);
+        assert_eq!(command("включи телевизор на кухне").executor, Executor::Tv);
     }
 
     #[test]
