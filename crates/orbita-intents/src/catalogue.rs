@@ -34,11 +34,37 @@ pub struct Catalogue {
     /// Whole phrases that stop the station: «стоп», «хватит», «замолчи».
     #[serde(default)]
     pub stop_phrases: Vec<String>,
+    /// Answers to «Выключить NAS?»: whole phrases, «пожалуйста» aside.
+    #[serde(default)]
+    pub confirm_yes: Vec<String>,
+    #[serde(default)]
+    pub confirm_no: Vec<String>,
     pub kinds: BTreeMap<String, Kind>,
+}
+
+/// Who carries out a command of a kind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Executor {
+    /// home-MCP devices: lights, curtains, the door.
+    #[default]
+    Home,
+    /// TV MCP: power, volume, state.
+    Tv,
+    /// The station itself: its volume.
+    Station,
+    /// The NAS: status, Wake-on-LAN, confirmed poweroff.
+    Nas,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Kind {
+    #[serde(default)]
+    pub executor: Executor,
+    /// A weak kind gives way when a phrase also names another kind:
+    /// «громкость телевизора» is the TV, «выключи свет у нас» is the light.
+    #[serde(default)]
+    pub weak: bool,
     /// Words that name this kind of device: «свет», «штор».
     pub words: Vec<String>,
     /// Actions in priority order; the first that matches wins.
@@ -72,12 +98,19 @@ pub struct Action {
     /// for the room of the station.
     #[serde(default)]
     pub bare: bool,
+    /// Also for questions and phrases with skip words: «NAS включён?».
+    #[serde(default)]
+    pub question: bool,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct Range {
     pub min: f64,
     pub max: f64,
+    /// A number outside the range becomes its edge («громкость 50» on the
+    /// 1–10 scale is 10) instead of failing the phrase.
+    #[serde(default)]
+    pub clamp: bool,
 }
 
 /// A device as the parser sees it.
@@ -115,6 +148,7 @@ pub enum Target {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Command {
     pub kind: String,
+    pub executor: Executor,
     pub capability: String,
     pub value: CommandValue,
     /// Room from the phrase or of the station; `None` for the whole house.
@@ -158,17 +192,34 @@ impl Catalogue {
     /// «Стоп» and friends: the whole phrase, «пожалуйста» aside, is a stop
     /// phrase. «Стоп шторы» is a curtain command, not this.
     pub fn is_stop(&self, text: &str) -> bool {
+        whole_phrase(text, &self.stop_phrases)
+    }
+
+    /// «да» / «нет, не надо» to an armed confirmation: a refusal anywhere in
+    /// the phrase wins («не выключай NAS»), then a consent («да, выключи
+    /// NAS»). `None` is neither. Only asked while a confirmation is armed.
+    pub fn confirmation(&self, text: &str) -> Option<bool> {
         let normalized = normalize(text);
-        let phrase: Vec<&str> = normalized
-            .split_whitespace()
-            .filter(|word| *word != "пожалуйста")
-            .collect();
-        let phrase = phrase.join(" ");
-        !phrase.is_empty()
-            && self
-                .stop_phrases
-                .iter()
-                .any(|stop| normalize(stop) == phrase)
+        let tokens: Vec<&str> = normalized.split_whitespace().collect();
+        let has = |phrases: &[String]| {
+            phrases.iter().any(|phrase| {
+                let words: Vec<String> = normalize(phrase)
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect();
+                !words.is_empty()
+                    && tokens
+                        .windows(words.len())
+                        .any(|window| window.iter().zip(&words).all(|(token, word)| token == word))
+            })
+        };
+        if has(&self.confirm_no) {
+            Some(false)
+        } else if has(&self.confirm_yes) {
+            Some(true)
+        } else {
+            None
+        }
     }
 
     /// Parse a phrase against the catalogue and the devices of the house.
@@ -179,14 +230,13 @@ impl Catalogue {
         devices: &[Device<'_>],
     ) -> Option<Command> {
         let trimmed = text.trim();
-        if trimmed.is_empty() || trimmed.ends_with('?') {
-            return None;
-        }
         let normalized = normalize(trimmed);
         let tokens: Vec<&str> = normalized.split_whitespace().collect();
-        if tokens.is_empty() || any_word(&tokens, &self.skip_words) {
+        if tokens.is_empty() {
             return None;
         }
+        // Questions and «не …» are not commands, except actions that say so.
+        let restricted = trimmed.ends_with('?') || any_word(&tokens, &self.skip_words);
 
         // Device kinds named by a kind word or by a device name.
         let named = find_named(&tokens, devices);
@@ -201,6 +251,7 @@ impl Catalogue {
                 kinds.push(device.kind);
             }
         }
+        let kinds = self.strong(kinds);
         let (kind_name, bare_only) = match kinds.as_slice() {
             [one] => (*one, false),
             [] => (self.bare_kind(&tokens)?, true),
@@ -211,14 +262,17 @@ impl Catalogue {
         let number = find_number(&tokens);
         let action = kind.actions.iter().find(|action| {
             (!bare_only || action.bare)
+                && (!restricted || action.question)
                 && any_word(&tokens, &action.words)
                 && (action.number.is_none() || number.is_some())
         })?;
         let (value, number) = match (&action.value, action.number, action.step) {
             (Some(value), _, _) => (CommandValue::Set(value.clone()), None),
             (_, Some(range), _) => {
-                let number = number?;
-                if !(range.min..=range.max).contains(&number) {
+                let mut number = number?;
+                if range.clamp {
+                    number = number.clamp(range.min, range.max);
+                } else if !(range.min..=range.max).contains(&number) {
                     return None;
                 }
                 (CommandValue::Set(Value::from(number as u64)), Some(number))
@@ -266,6 +320,7 @@ impl Catalogue {
         };
         Some(Command {
             kind: kind_name.to_owned(),
+            executor: kind.executor,
             capability: action.capability.clone(),
             value,
             room,
@@ -277,13 +332,34 @@ impl Catalogue {
 
     /// The only kind whose bare action words appear: «поярче» → light.
     fn bare_kind(&self, tokens: &[&str]) -> Option<&str> {
-        let mut found = self.kinds.iter().filter(|(_, kind)| {
-            kind.actions
-                .iter()
-                .any(|action| action.bare && any_word(tokens, &action.words))
-        });
-        let (name, _) = found.next()?;
-        found.next().is_none().then_some(name.as_str())
+        let found: Vec<&str> = self
+            .kinds
+            .iter()
+            .filter(|(_, kind)| {
+                kind.actions
+                    .iter()
+                    .any(|action| action.bare && any_word(tokens, &action.words))
+            })
+            .map(|(name, _)| name.as_str())
+            .collect();
+        match self.strong(found).as_slice() {
+            [one] => Some(one),
+            _ => None,
+        }
+    }
+
+    /// With several kinds in a phrase, weak kinds give way to the others.
+    /// Several weak kinds alone stay ambiguous.
+    fn strong<'a>(&self, kinds: Vec<&'a str>) -> Vec<&'a str> {
+        if kinds.len() < 2 {
+            return kinds;
+        }
+        let strong: Vec<&str> = kinds
+            .iter()
+            .copied()
+            .filter(|name| self.kinds.get(*name).is_some_and(|kind| !kind.weak))
+            .collect();
+        if strong.is_empty() { kinds } else { strong }
     }
 
     /// Catalogue rooms named in the phrase, with spoken synonyms. «туалет» is
@@ -406,15 +482,47 @@ fn mentions_unknown_place(tokens: &[&str], catalogue: &Catalogue) -> bool {
     })
 }
 
+/// A configured word, or a phrase of several words in a row, in the tokens.
 fn any_word(tokens: &[&str], words: &[String]) -> bool {
-    tokens.iter().any(|token| word_matches(token, words))
+    words.iter().any(|word| {
+        let parts: Vec<&str> = word.split_whitespace().collect();
+        match parts.as_slice() {
+            [] => false,
+            [one] => tokens.iter().any(|token| matches_word(token, one)),
+            _ => tokens.windows(parts.len()).any(|window| {
+                window
+                    .iter()
+                    .zip(&parts)
+                    .all(|(token, part)| matches_word(token, part))
+            }),
+        }
+    })
 }
 
+/// One token against single configured words.
 fn word_matches(token: &str, words: &[String]) -> bool {
-    words.iter().any(|word| match word.strip_prefix('=') {
+    words
+        .iter()
+        .any(|word| !word.contains(' ') && matches_word(token, word))
+}
+
+/// «включ» matches «включи»; «=не» matches only «не».
+fn matches_word(token: &str, word: &str) -> bool {
+    match word.strip_prefix('=') {
         Some(exact) => token == exact,
-        None => !word.is_empty() && token.starts_with(word.as_str()),
-    })
+        None => !word.is_empty() && token.starts_with(word),
+    }
+}
+
+/// The whole phrase, «пожалуйста» aside, is one of `phrases`.
+fn whole_phrase(text: &str, phrases: &[String]) -> bool {
+    let normalized = normalize(text);
+    let phrase: Vec<&str> = normalized
+        .split_whitespace()
+        .filter(|word| *word != "пожалуйста")
+        .collect();
+    let phrase = phrase.join(" ");
+    !phrase.is_empty() && phrases.iter().any(|known| normalize(known) == phrase)
 }
 
 /// The words of `phrase`, in order, somewhere in `tokens`; each word compared
@@ -689,7 +797,6 @@ mod tests {
             "включи музыку",
             "расскажи сказку",
             "привет",
-            "прибавь звук",
             "яркость 400",
         ] {
             assert_eq!(
@@ -708,6 +815,160 @@ mod tests {
         assert!(catalogue.is_stop("замолчи"));
         assert!(!catalogue.is_stop("стоп шторы"));
         assert!(!catalogue.is_stop("расскажи, когда хватит"));
+    }
+
+    /// (executor, capability, value) of a phrase at the living-room station.
+    fn what(text: &str) -> Option<(Executor, String, CommandValue)> {
+        let home = Home::real();
+        catalogue()
+            .parse(text, Some("гостиная"), &home.view())
+            .map(|command| (command.executor, command.capability, command.value))
+    }
+
+    fn set(value: u64) -> CommandValue {
+        CommandValue::Set(Value::from(value))
+    }
+
+    #[test]
+    fn station_volume() {
+        let volume = |text: &str| match what(text) {
+            Some((Executor::Station, capability, value)) if capability == "volume" => Some(value),
+            _ => None,
+        };
+        let louder = Some(CommandValue::Step(1.0));
+        let quieter = Some(CommandValue::Step(-1.0));
+        assert_eq!(volume("громче"), louder);
+        assert_eq!(volume("Сделай погромче!"), louder);
+        assert_eq!(volume("потише"), quieter);
+        assert_eq!(volume("убавь громкость"), quieter);
+        assert_eq!(volume("громкость 5"), Some(set(5)));
+        assert_eq!(volume("минимальная громкость"), Some(set(1)));
+        assert_eq!(volume("сделай на максимум"), Some(set(10)));
+        assert_eq!(volume("самая тихая громкость"), Some(set(1)));
+        assert_eq!(volume("установи громкость на 7"), Some(set(7)));
+        assert_eq!(volume("громкость 50"), Some(set(10)));
+        assert_eq!(volume("мне плохо слышно, прибавь звук"), louder);
+        assert_eq!(volume("увеличь громкость"), louder);
+        assert_eq!(volume("приглуши звук"), quieter);
+        assert_eq!(volume("сбавь громкость"), quieter);
+        assert_eq!(volume("слишком громко"), quieter);
+        assert_eq!(volume("добавь в список молоко"), None);
+        assert_eq!(volume("какой звук у кошки"), None);
+        assert_eq!(volume("напомни через 5 минут громче"), None);
+        assert_eq!(volume("привет"), None);
+    }
+
+    #[test]
+    fn tv_commands() {
+        let home = Home::real();
+        let catalogue = catalogue();
+        let tv = |text: &str| {
+            catalogue
+                .parse(text, Some("детская"), &home.view())
+                .filter(|command| command.executor == Executor::Tv)
+                .map(|command| (command.capability, command.value, command.room))
+        };
+        assert_eq!(
+            tv("Алиса, выключи телевизор в гостиной"),
+            Some((
+                "power".into(),
+                CommandValue::Set(Value::Bool(false)),
+                Some("гостиная".into())
+            ))
+        );
+        assert_eq!(
+            tv("включи телевизор"),
+            Some((
+                "power".into(),
+                CommandValue::Set(Value::Bool(true)),
+                Some("детская".into())
+            ))
+        );
+        assert_eq!(
+            tv("сделай громче телевизор в детской"),
+            Some((
+                "volume".into(),
+                CommandValue::Step(1.0),
+                Some("детская".into())
+            ))
+        );
+        assert_eq!(tv("громкость телевизора 40").map(|tv| tv.1), Some(set(40)));
+        assert_eq!(tv("статус телевизора").map(|tv| tv.0), Some("state".into()));
+        assert_eq!(
+            tv("телевизор включён?").map(|tv| tv.0),
+            Some("state".into())
+        );
+        assert_eq!(tv("выключи свет в гостиной"), None);
+        assert_eq!(tv("включи телевизор и свет"), None);
+    }
+
+    #[test]
+    fn nas_commands() {
+        let nas = |text: &str| match what(text) {
+            Some((Executor::Nas, capability, value)) => Some((capability, value)),
+            _ => None,
+        };
+        let on = Some(("power".to_owned(), CommandValue::Set(Value::Bool(true))));
+        let off = Some(("power".to_owned(), CommandValue::Set(Value::Bool(false))));
+        for phrase in [
+            "включи NAS",
+            "Алиса, запусти нас",
+            "подними nas",
+            "разбуди NAS",
+            "вруби нас",
+        ] {
+            assert_eq!(nas(phrase), on, "{phrase}");
+        }
+        for phrase in [
+            "выключи NAS",
+            "отключи nas",
+            "погаси нас",
+            "потуши NAS",
+            "останови нас",
+        ] {
+            assert_eq!(nas(phrase), off, "{phrase}");
+        }
+        for phrase in [
+            "статус NAS",
+            "работает ли NAS",
+            "NAS включён?",
+            "NAS выключен?",
+            "нас в сети?",
+            "NAS отвечает",
+        ] {
+            assert_eq!(
+                nas(phrase).map(|nas| nas.0),
+                Some("status".into()),
+                "{phrase}"
+            );
+        }
+        for phrase in [
+            "включи свет",
+            "включи свет в детской",
+            "выключи свет в гостиной",
+            "сделай громче",
+            "поставь таймер на 5 минут",
+            "расскажи сказку",
+            "привет",
+            "выключи свет у нас",
+            "как у нас дела",
+        ] {
+            assert_eq!(nas(phrase), None, "{phrase}");
+        }
+    }
+
+    #[test]
+    fn nas_confirmation_and_cancellation() {
+        let catalogue = catalogue();
+        assert_eq!(catalogue.confirmation("да"), Some(true));
+        assert_eq!(catalogue.confirmation("да, выключи NAS"), Some(true));
+        assert_eq!(catalogue.confirmation("подтверждаю выключение"), Some(true));
+        assert_eq!(catalogue.confirmation("выключи"), Some(true));
+        assert_eq!(catalogue.confirmation("нет"), Some(false));
+        assert_eq!(catalogue.confirmation("нет, не надо"), Some(false));
+        assert_eq!(catalogue.confirmation("отмена"), Some(false));
+        assert_eq!(catalogue.confirmation("не выключай NAS"), Some(false));
+        assert_eq!(catalogue.confirmation("расскажи сказку"), None);
     }
 
     #[test]

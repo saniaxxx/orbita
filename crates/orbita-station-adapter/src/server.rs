@@ -31,13 +31,15 @@ use tracing::{info, warn};
 
 use crate::core::Core;
 use crate::home::{HomeFastPath, HomeOutcome};
-use crate::nas::{self, Confirmation, NasConfirmations, NasController, NasIntent};
+use crate::nas::{NasConfirmations, NasController, NasIntent};
 use crate::schedule::{Commitment, Scheduler, choose_delivery, split_channel};
 use crate::search::SearchFastPath;
 use crate::sessions::StationSessions;
 use crate::speech;
 use crate::station::{Directive, StationFunctions, intent_action};
 use crate::tv::{TvFastPath, TvIntent};
+use orbita_intents::VolumeChange;
+use orbita_intents::catalogue::{Command, CommandValue, Device, Executor};
 
 pub const FALLBACK_REPLY: &str = "Извини, не получилось.";
 pub const EMPTY_REPLY: &str = "Я вас не расслышала. Повторите, пожалуйста.";
@@ -361,7 +363,7 @@ async fn turn_in_session(
     if state
         .nas_confirm
         .is_pending(&event.session_key, Instant::now())
-        && let Some(result) = nas_turn(state, &event, false).await
+        && let Some(result) = nas_confirm_turn(state, &event, false).await
     {
         log_turn(&event, &result, started);
         return result;
@@ -483,15 +485,14 @@ async fn rules_turn(
     event: &InboundEvent,
     dry_run: bool,
 ) -> Option<TurnResult> {
-    // Station volume, unless the phrase names a TV: «громкость телевизора».
-    if !has_tv_word(&event.text) && orbita_intents::volume(&event.text).is_some() {
-        return if dry_run {
-            Some(planned("Проверка: изменила бы громкость."))
-        } else {
-            station_volume_turn(state, functions, event)
-        };
-    }
     if dry_run {
+        if state
+            .nas_confirm
+            .is_pending(&event.session_key, Instant::now())
+            && let Some(result) = nas_confirm_turn(state, event, true).await
+        {
+            return Some(result);
+        }
         let (text, _) = split_channel(&event.text);
         if orbita_intents::reminder::parse(&text, chrono::Utc::now()).is_some()
             || orbita_intents::timer(&text).is_some()
@@ -501,28 +502,44 @@ async fn rules_turn(
     } else if let Some(result) = commitment_turn(state, functions, event).await {
         return Some(result);
     }
-    if let Some(result) = home_turn(state, event, dry_run).await {
-        return Some(result);
-    }
-    if let Some(result) = tv_turn(state, event, dry_run).await {
-        return Some(result);
-    }
-    if let Some(result) = nas_turn(state, event, dry_run).await {
+    if let Some(result) = catalogue_turn(state, functions, event, dry_run).await {
         return Some(result);
     }
     search_turn(state, event, dry_run).await
 }
 
-/// TV words that make «громкость» a TV command. Without one, volume always
-/// belongs to the station, never to a TV in another room.
-fn has_tv_word(text: &str) -> bool {
-    text.split(|character: char| !character.is_alphanumeric())
-        .any(|word| {
-            word == "тв"
-                || word.starts_with("телевиз")
-                || word.starts_with("телик")
-                || word.starts_with("телек")
-        })
+/// One parse of `commands.json` against the home devices, then the executor
+/// of the matched kind: home-MCP, the TV, the station volume or the NAS.
+async fn catalogue_turn(
+    state: &AppState,
+    functions: &StationFunctions,
+    event: &InboundEvent,
+    dry_run: bool,
+) -> Option<TurnResult> {
+    let commands = state.commands.as_ref()?;
+    let devices = match state.home.as_ref() {
+        Some(home) => home.devices().await.unwrap_or_else(|error| {
+            warn!(error = format!("{error:#}"), "home devices unavailable");
+            Vec::new()
+        }),
+        None => Vec::new(),
+    };
+    let view: Vec<Device<'_>> = devices.iter().map(crate::home::device_view).collect();
+    let command = commands.parse(&event.text, event.room.as_deref(), &view)?;
+    match command.executor {
+        Executor::Home => home_turn(state, &command, &devices, event, dry_run).await,
+        Executor::Tv => tv_turn(state, &command, dry_run).await,
+        Executor::Station => station_volume_turn(functions, &command, dry_run),
+        Executor::Nas => {
+            let intent = match (command.capability.as_str(), &command.value) {
+                ("status", _) => NasIntent::Status,
+                ("power", CommandValue::Set(Value::Bool(true))) => NasIntent::PowerOn,
+                ("power", CommandValue::Set(Value::Bool(false))) => NasIntent::PowerOff,
+                _ => return None,
+            };
+            nas_intent_turn(state, event, intent, dry_run).await
+        }
+    }
 }
 
 fn planned(text: &str) -> TurnResult {
@@ -535,15 +552,23 @@ fn planned(text: &str) -> TurnResult {
     }
 }
 
+/// Station volume from the catalogue: a level or a step of the station scale.
 fn station_volume_turn(
-    _state: &AppState,
     functions: &StationFunctions,
-    event: &InboundEvent,
+    command: &Command,
+    dry_run: bool,
 ) -> Option<TurnResult> {
-    let change = orbita_intents::volume(&event.text)?;
+    let change = match &command.value {
+        CommandValue::Set(value) => VolumeChange::Set(value.as_u64()?.clamp(1, 10) as u8),
+        CommandValue::Step(step) if *step > 0.0 => VolumeChange::Louder,
+        CommandValue::Step(_) => VolumeChange::Quieter,
+    };
+    if dry_run {
+        return Some(planned(&format!("Проверка: {}", command.reply)));
+    }
     let intent = orbita_intents::Intent::Volume(change);
     functions.supports_intent(&intent).then(|| TurnResult {
-        text: intent.reply(),
+        text: command.reply.clone(),
         directives: render(functions, &[intent_action(&intent)]),
         route: "intent",
         first_part_ms: None,
@@ -565,17 +590,18 @@ async fn dry_run_turn(
 }
 
 /// Home devices from the command catalogue (D-39): lights, curtains, the
-/// door. `None` means the phrase is not a home command.
-async fn home_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Option<TurnResult> {
+/// door. Without home-MCP the phrase goes to the agent.
+async fn home_turn(
+    state: &AppState,
+    command: &Command,
+    devices: &[crate::home::HomeDevice],
+    event: &InboundEvent,
+    dry_run: bool,
+) -> Option<TurnResult> {
     let home = state.home.as_ref()?;
     let outcome = home
-        .run(
-            &event.text,
-            event.room.as_deref(),
-            &event.request_id,
-            dry_run,
-        )
-        .await?;
+        .run_command(command, devices, &event.request_id, dry_run)
+        .await;
     let (text, route) = match outcome {
         HomeOutcome::Done(text) => (text, "home_intent"),
         HomeOutcome::Planned(text) => (text, "home_dry_run"),
@@ -626,13 +652,29 @@ async fn search_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> O
     }
 }
 
-/// TV power and volume (D-27): resolves the room through `orbita-tv` MCP.
-async fn tv_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Option<TurnResult> {
+/// TV power, volume and state from the catalogue; `orbita-tv` MCP resolves
+/// the room to a TV.
+async fn tv_turn(state: &AppState, command: &Command, dry_run: bool) -> Option<TurnResult> {
     let tv = state.tv.as_ref()?;
-    let intent = tv.recognize(&event.text, event.room.as_deref())?;
+    let room = command.room.clone();
+    let intent = match (command.capability.as_str(), &command.value) {
+        ("power", CommandValue::Set(Value::Bool(on))) => TvIntent::Power { on: *on, room },
+        ("volume", CommandValue::Set(level)) => TvIntent::Volume {
+            action: "set".to_owned(),
+            level: level.as_u64().map(|level| level.min(100) as u32),
+            room,
+        },
+        ("volume", CommandValue::Step(step)) => TvIntent::Volume {
+            action: if *step > 0.0 { "up" } else { "down" }.to_owned(),
+            level: None,
+            room,
+        },
+        ("state", _) => TvIntent::State { room },
+        _ => return None,
+    };
     if dry_run {
         return Some(TurnResult {
-            text: intent.dry_run_reply().to_owned(),
+            text: format!("Проверка: {}", command.reply),
             directives: Vec::new(),
             route: "tv_dry_run",
             first_part_ms: None,
@@ -644,10 +686,8 @@ async fn tv_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Optio
             // The TV MCP returns a full state summary. The station speaks a
             // short confirmation; details belong in logs, not in a voice turn.
             let text = match &intent {
-                TvIntent::Power { on: true, .. } => "Включено.".to_owned(),
-                TvIntent::Power { on: false, .. } => "Выключено.".to_owned(),
-                TvIntent::Volume { .. } => "Громкость изменена.".to_owned(),
                 TvIntent::State { .. } => reply.message,
+                _ => command.reply.clone(),
             };
             Some(TurnResult {
                 text,
@@ -705,40 +745,36 @@ fn tv_failure_text(intent: &TvIntent, message: &str) -> String {
     .to_owned()
 }
 
-/// NAS voice control: status, Wake-on-LAN and a confirmed poweroff. `None`
-/// means the phrase is not a NAS intent or the feature is not configured.
-/// `dry_run` returns the same plan without touching the network (D-29).
-async fn nas_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Option<TurnResult> {
+/// «да» / «нет» to an armed NAS poweroff; the phrases are in
+/// `commands.json`. `None` when nothing is armed or the phrase is neither.
+async fn nas_confirm_turn(
+    state: &AppState,
+    event: &InboundEvent,
+    dry_run: bool,
+) -> Option<TurnResult> {
     let nas = state.nas.as_ref()?;
     let now = Instant::now();
-
-    if dry_run {
-        if state.nas_confirm.is_pending(&event.session_key, now)
-            && let Some(confirmation) = nas::parse_confirmation(&event.text)
-        {
-            info!("NAS confirmation dry run");
-            let text = match confirmation {
-                Confirmation::Yes => "Проверка: выключила бы NAS.",
-                Confirmation::No => "Проверка: отменила бы выключение NAS.",
-            };
-            return Some(nas_result(text, "nas_dry_run", false));
-        }
-        let intent = nas::parse_intent(&event.text)?;
-        info!(intent = intent.as_str(), "NAS dry run");
-        return Some(nas_result(intent.dry_run_reply(), "nas_dry_run", false));
+    if !state.nas_confirm.is_pending(&event.session_key, now) {
+        return None;
     }
-
-    // An armed confirmation claims «да/нет» before the usual core path.
-    if state.nas_confirm.is_pending(&event.session_key, now)
-        && let Some(confirmation) = nas::parse_confirmation(&event.text)
+    let confirmed = state.commands.as_ref()?.confirmation(&event.text)?;
+    if dry_run {
+        info!("NAS confirmation dry run");
+        let text = if confirmed {
+            "Проверка: выключила бы NAS."
+        } else {
+            "Проверка: отменила бы выключение NAS."
+        };
+        return Some(nas_result(text, "nas_dry_run", false));
+    }
     {
-        let text = match confirmation {
-            Confirmation::No => {
+        let text = match confirmed {
+            false => {
                 state.nas_confirm.cancel(&event.session_key);
                 info!("NAS poweroff cancelled");
                 "Отменяю выключение NAS."
             }
-            Confirmation::Yes => {
+            true => {
                 // `is_pending` above checked freshness; `consume` repeats the
                 // check and removes the entry under one lock.
                 if !state.nas_confirm.consume(&event.session_key, now) {
@@ -754,10 +790,24 @@ async fn nas_turn(state: &AppState, event: &InboundEvent, dry_run: bool) -> Opti
                 }
             }
         };
-        return Some(nas_result(text, "nas_confirm", false));
+        Some(nas_result(text, "nas_confirm", false))
     }
+}
 
-    let intent = nas::parse_intent(&event.text)?;
+/// NAS status, Wake-on-LAN and an armed poweroff from the catalogue.
+/// `dry_run` plans without touching the network (D-29).
+async fn nas_intent_turn(
+    state: &AppState,
+    event: &InboundEvent,
+    intent: NasIntent,
+    dry_run: bool,
+) -> Option<TurnResult> {
+    let nas = state.nas.as_ref()?;
+    let now = Instant::now();
+    if dry_run {
+        info!(intent = intent.as_str(), "NAS dry run");
+        return Some(nas_result(intent.dry_run_reply(), "nas_dry_run", false));
+    }
     info!(intent = intent.as_str(), "NAS intent");
     match intent {
         NasIntent::Status => {

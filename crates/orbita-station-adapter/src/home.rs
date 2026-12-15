@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use orbita_intents::catalogue::{Catalogue, CommandValue, Device};
+use orbita_intents::catalogue::{Catalogue, Command, CommandValue, Device};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{sync::Mutex, task::JoinSet};
@@ -163,7 +163,8 @@ impl HomeFastPath {
         }
     }
 
-    async fn devices(&self) -> Result<Vec<HomeDevice>> {
+    /// The home-MCP catalogue, cached for the configured TTL.
+    pub async fn devices(&self) -> Result<Vec<HomeDevice>> {
         let mut cache = self.cache.lock().await;
         if let Some((fetched, devices)) = cache.as_ref()
             && fetched.elapsed() < self.ttl
@@ -238,7 +239,22 @@ impl HomeFastPath {
         };
         let view: Vec<Device<'_>> = devices.iter().map(device_view).collect();
         let command = self.catalogue.parse(text, station_room, &view)?;
-        let targets = self.catalogue.targets(&command, &view);
+        Some(
+            self.run_command(&command, &devices, request_id, dry_run)
+                .await,
+        )
+    }
+
+    /// Execute a parsed home command against the devices it addresses.
+    pub async fn run_command(
+        &self,
+        command: &Command,
+        devices: &[HomeDevice],
+        request_id: &str,
+        dry_run: bool,
+    ) -> HomeOutcome {
+        let view: Vec<Device<'_>> = devices.iter().map(device_view).collect();
+        let targets = self.catalogue.targets(command, &view);
         let ids: Vec<&str> = targets.iter().map(|device| device.id).collect();
         tracing::info!(
             kind = %command.kind,
@@ -250,10 +266,10 @@ impl HomeFastPath {
             "home command"
         );
         if targets.is_empty() {
-            return Some(HomeOutcome::Failed("Не нашла такое устройство.".to_owned()));
+            return HomeOutcome::Failed("Не нашла такое устройство.".to_owned());
         }
         if dry_run {
-            return Some(HomeOutcome::Planned(format!("Проверка: {}", command.reply)));
+            return HomeOutcome::Planned(format!("Проверка: {}", command.reply));
         }
 
         let mut tasks = JoinSet::new();
@@ -296,18 +312,18 @@ impl HomeFastPath {
             }
         }
         if failed.is_empty() {
-            return Some(HomeOutcome::Done(command.reply));
+            return HomeOutcome::Done(command.reply.clone());
         }
         tracing::warn!(failed = ?failed, accepted, "home command not accepted");
-        Some(HomeOutcome::Failed(if accepted == 0 {
+        HomeOutcome::Failed(if accepted == 0 {
             "Не получилось.".to_owned()
         } else {
             "Не все устройства ответили.".to_owned()
-        }))
+        })
     }
 }
 
-fn device_view(device: &HomeDevice) -> Device<'_> {
+pub fn device_view(device: &HomeDevice) -> Device<'_> {
     Device {
         id: &device.id,
         room: &device.room,

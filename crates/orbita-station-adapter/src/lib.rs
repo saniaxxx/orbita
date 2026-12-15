@@ -21,7 +21,7 @@ pub use crate::agent::{AgentConfig, AgentCore};
 pub use crate::core::{Core, CoreTurn};
 pub use crate::home::{HomeCommands, HomeFastPath, HomeOutcome, McpHome};
 pub use crate::nas::{
-    Confirmation, NasBackend, NasConfig, NasConfirmations, NasController, NasIntent, SystemNas,
+    NasBackend, NasConfig, NasConfirmations, NasController, NasIntent, SystemNas,
 };
 pub use search::{McpSearch, SearchCommands, SearchFastPath};
 pub use server::{AppState, Identity, build_router, handle_turn};
