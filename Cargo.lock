@@ -1822,6 +1822,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbita-gpu-idle"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "libloading",
+ "orbita-core",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "orbita-home"
 version = "1.0.0"
 dependencies = [

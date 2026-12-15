@@ -5,7 +5,7 @@ After=network-online.target
 [Service]
 Type=simple
 # Every setting is in the file shared with llama-server. The conversation is
-# kept until LLM_CTX_SIZE is full; llama-schedule clears it at night.
+# kept until LLM_CTX_SIZE is full; agent-reset clears it once a day.
 EnvironmentFile=/etc/orbita/llm.env
 ExecStart=/usr/local/bin/orbita-voice-agent serve --host 0.0.0.0 --port 8083
 Restart=on-failure

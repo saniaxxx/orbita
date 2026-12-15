@@ -1,0 +1,18 @@
+[package]
+name = "orbita-gpu-idle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Drops an idle NVIDIA card to P8 while a model stays in its memory"
+
+[[bin]]
+name = "orbita-gpu-idle"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+libloading = "0.8"
+orbita-core = { path = "../orbita-core" }
+tokio.workspace = true
+tracing.workspace = true

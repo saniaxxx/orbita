@@ -1,8 +1,8 @@
 //! Core sessions per station conversation.
 //!
 //! By default a station has one permanent session: the agent remembers the
-//! whole day and is cleared on CT113 when the model goes off for the night
-//! (`llama-schedule`), so the moment is set in one place.
+//! whole day and is cleared on CT113 once a day (`agent-reset`), so the
+//! moment is set in one place.
 //!
 //! `SESSION_IDLE_SECS` > 0 switches to a new session after that much silence.
 //! It was the default (60 s) while the 9B model drowned in 15–30k tokens of a

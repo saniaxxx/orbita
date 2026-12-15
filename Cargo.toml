@@ -17,6 +17,7 @@ members = [
     "crates/orbita-mcp-http",
     "crates/orbita-station-adapter",
     "crates/orbita-tv",
+    "crates/orbita-gpu-idle",
     "crates/orbita-ddg-search",
 ]
 resolver = "3"

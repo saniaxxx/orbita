@@ -2,6 +2,7 @@
 # Install a locally built Linux binary into its container and restart the unit.
 #
 #   scripts/deploy.sh quasar|adapter|agent|tv|asr|all
+#   scripts/deploy.sh gpu-idle    # on the PVE host itself, not part of `all`
 #
 # Expects dist/linux/<package> from scripts/build-linux.sh. Stops the unit,
 # replaces the binary, starts it and waits for /health.
@@ -18,8 +19,9 @@ case "$what" in
   agent)   targets=("agent") ;;
   tv)      targets=("tv") ;;
   asr)     targets=("asr") ;;
+  gpu-idle) targets=("gpu-idle") ;;
   all)     targets=("quasar" "adapter" "agent" "tv" "asr") ;;
-  *) echo "usage: $0 quasar|adapter|agent|tv|asr|all" >&2; exit 2 ;;
+  *) echo "usage: $0 quasar|adapter|agent|tv|asr|gpu-idle|all" >&2; exit 2 ;;
 esac
 
 deploy_one() {
@@ -43,8 +45,18 @@ deploy_one() {
   exit 1
 }
 
+deploy_gpu_idle() {
+  local binary=dist/linux/orbita-gpu-idle unit=orbita-gpu-idle.service
+  [ -f "$binary" ] || { echo "missing $binary; run scripts/build-linux.sh orbita-gpu-idle" >&2; exit 1; }
+  echo "deploying orbita-gpu-idle -> PVE host"
+  ssh -o ConnectTimeout=10 "root@$PVE" 'cat > /usr/local/bin/orbita-gpu-idle.new && chmod 755 /usr/local/bin/orbita-gpu-idle.new' < "$binary"
+  ssh -o ConnectTimeout=10 "root@$PVE" "cat > /etc/systemd/system/$unit" < "deploy/systemd/$unit"
+  ssh -o ConnectTimeout=10 "root@$PVE" "mv /usr/local/bin/orbita-gpu-idle.new /usr/local/bin/orbita-gpu-idle; systemctl daemon-reload; systemctl enable -q $unit; systemctl restart $unit; sleep 2; systemctl is-active $unit"
+}
+
 for target in "${targets[@]}"; do
   case "$target" in
+    gpu-idle) deploy_gpu_idle ;;
     quasar)
       deploy_one quasar 111 orbita-quasar /usr/local/bin/orbita-quasar \
         orbita-quasar.service http://127.0.0.1:31121/health

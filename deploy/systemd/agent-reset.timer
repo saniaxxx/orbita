@@ -1,8 +1,7 @@
 [Unit]
-Description=Check the LLM schedule every minute
+Description=Check every minute whether it is time to reset the conversation
 
 [Timer]
-OnBootSec=20
 OnCalendar=*:0/1
 AccuracySec=1s
 

@@ -1,0 +1,19 @@
+[Unit]
+Description=Orbita: low-power state for the idle GPU (runs on the PVE host)
+After=systemd-modules-load.service
+
+[Service]
+Type=simple
+# Any load wakes the card within one poll; P8 comes back after the quiet time.
+Environment=GPU_IDLE_POLL_MS=100
+Environment=GPU_IDLE_AFTER_MS=3000
+Environment=RUST_LOG=info
+ExecStart=/usr/local/bin/orbita-gpu-idle
+# A forced state outlives a killed process and would keep the model slow.
+ExecStopPost=-/usr/local/bin/orbita-gpu-idle --restore
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target
