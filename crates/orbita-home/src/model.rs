@@ -234,6 +234,10 @@ pub struct DeviceConfig {
     #[serde(default)]
     pub room: Option<String>,
     pub kind: String,
+    /// Name of one of several devices of a kind in a room: «прикроватный 1»,
+    /// «левая». A light without a name is the room's main light.
+    #[serde(default)]
+    pub name: Option<String>,
     #[serde(default = "default_integration")]
     pub integration: String,
     #[serde(default)]

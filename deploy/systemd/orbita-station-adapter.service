@@ -31,7 +31,7 @@ TimeoutStopSec=10
 NoNewPrivileges=true
 ProtectSystem=strict
 PrivateTmp=true
-# Commitments and the intent miss journal.
+# Commitments.
 ReadWritePaths=/var/lib/orbita
 
 [Install]

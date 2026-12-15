@@ -81,16 +81,15 @@ PVE `192.168.250.10` (PVE 9.1.2, i3-7350K, 15 GiB), Tesla P4 8 ГБ на хос�
 
 ## 3. Маршрутизация адаптера
 
-Фразу разбирает multi-head модель (§4a), затем executor по domain:
+Текст до последнего «Алиса» отбрасывается. Затем по порядку (D-39):
 
-1. громкость станции;
+1. громкость станции, если во фразе нет телевизора;
 2. таймеры/напоминания — `NativeScheduler`;
-3. свет — home-MCP;
-4. шторы — home-MCP (`position`/`stop`);
-5. телевизор — TV MCP;
+3. дом по справочнику `commands.json`: свет, шторы, дверь → home-MCP;
+4. телевизор — TV MCP;
+5. NAS;
 6. погода/курс/новости/пробки/расписание/цены — search MCP;
-7. NAS;
-8. model `none`/низкая уверенность/нет executor — voice agent.
+7. остальное — voice agent.
 
 Свет, шторы, ТВ, поиск и NAS не попадают в LLM только из-за формулировки.
 Fast paths не печатают техническое состояние в речь; подробности — в journal.
@@ -104,12 +103,16 @@ Telegram (`TELEGRAM_BOT_TOKEN`). Доставка at-most-once.
 
 ## 4. Дом, ТВ, NAS
 
-- **Свет:** `orbita-station-adapter::home` → `orbita-home-mcp`; комнаты из
-  `home_devices`, одна лампа на комнату; неоднозначное уходит в ядро.
-- **Шторы Dooya:** `orbita-intents::curtain` → home-MCP (MQTT Wiren Board):
-  `dooya_0x0101` спальня, `0x0201` детская, `0x0301` кабинет,
-  `0x0401`/`0x0402` зал; `position`/`stop`, `ack=false`; группы «все»,
-  «в зале», комната, левая/правая; «на N %», «стоп».
+- **Дом:** `orbita-intents::catalogue` по `/etc/orbita/commands.json` и
+  устройствам home-MCP (`/etc/orbita/home.json`). «Свет в комнате» — верхний
+  свет (без `name`), лампы по имени: «прикроватный 1/2» (спальня, какой левый
+  — не проверено), «над островом» (кухня); «весь свет [в комнате]», «все
+  шторы»; «зал» = гостиная. Команда уходит всем адресованным устройствам
+  параллельно; «Не получилось» / «Не все устройства ответили», если кто-то не
+  принял. Шторы Dooya: `dooya_0x0101` спальня, `0x0201` детская, `0x0301`
+  кабинет, `0x0401` левая / `0x0402` правая в гостиной; `position`/`stop`,
+  `ack=false`. Дверь: команда есть, устройства нет — «Не нашла такое
+  устройство».
 - **ТВ:** TCL Remote v2 (POWER игнорируется → SLEEP/WAKEUP), Sber ADB.
   `power`/`volume` возвращают `{ok,message}`; успех только при `ok=true`.
   Недоступный телевизор укладывается в бюджет хода: connect/TLS/handshake —
@@ -121,21 +124,6 @@ Telegram (`TELEGRAM_BOT_TOKEN`). Доставка at-most-once.
   подтверждения питания (6 с) не срезано: TCL сообщает standby позже 4 с.
 - **NAS:** TCP-статус Proxmox `:8006`, WoL, подтверждаемый SSH-poweroff
   (TTL 30 с, `session_key`).
-
-## 4a. Intent-модель
-
-- `orbita-intent-model`: rubert-tiny2, три головы (intent/domain/BIO slots),
-  ONNX int8 28 МБ; Rust inference через `ort` + `tokenizers`.
-- Данные: OHF-Voice/intents `sentences/ru` (CC BY 4.0), home/TV configs,
-  devices.generated.json, синтетика; ~24,8k train. Метрики test:
-  intent 99,81%, slots 99,81%, domain 99,72%.
-- Model-only: уверенный intent → deterministic executor, иначе voice agent.
-  Журнал `/var/lib/orbita/intent-misses.jsonl`: `model_none`,
-  `low_confidence`, `no_canonical`, `no_executor`, `core_fallback`.
-- Нормализация входа: lower-case, `ё→е`, ASR-омофон «нас»→`nas` в NAS-контексте;
-  domain при `none` берётся из префикса intent.
-- Таймер: каноническая фраза проверяется парсером, иначе берётся исходная;
-  «1 минуту»/«2 минуты» произносятся словами.
 
 ## 5. Поиск
 

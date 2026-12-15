@@ -3,6 +3,7 @@
 #
 #   scripts/deploy.sh quasar|adapter|agent|tv|asr|all
 #   scripts/deploy.sh gpu-idle    # on the PVE host itself, not part of `all`
+#   scripts/deploy.sh home-config # home.json + commands.json, restarts home-MCP and adapter
 #
 # Expects dist/linux/<package> from scripts/build-linux.sh. Stops the unit,
 # replaces the binary, starts it and waits for /health.
@@ -20,8 +21,9 @@ case "$what" in
   tv)      targets=("tv") ;;
   asr)     targets=("asr") ;;
   gpu-idle) targets=("gpu-idle") ;;
+  home-config) targets=("home-config") ;;
   all)     targets=("quasar" "adapter" "agent" "tv" "asr") ;;
-  *) echo "usage: $0 quasar|adapter|agent|tv|asr|gpu-idle|all" >&2; exit 2 ;;
+  *) echo "usage: $0 quasar|adapter|agent|tv|asr|gpu-idle|home-config|all" >&2; exit 2 ;;
 esac
 
 deploy_one() {
@@ -54,9 +56,28 @@ deploy_gpu_idle() {
   ssh -o ConnectTimeout=10 "root@$PVE" "mv /usr/local/bin/orbita-gpu-idle.new /usr/local/bin/orbita-gpu-idle; systemctl daemon-reload; systemctl enable -q $unit; systemctl restart $unit; sleep 2; systemctl is-active $unit"
 }
 
+# Device catalogue and voice commands: no rebuild, a restart reads them. A
+# broken file stops the adapter, so the health wait below catches it.
+deploy_home_config() {
+  for file in home.json commands.json; do
+    ssh -o ConnectTimeout=10 "root@$PVE" "pct push 111 /dev/stdin /etc/orbita/$file.new" < "deploy/home/$file"
+  done
+  ssh -o ConnectTimeout=10 "root@$PVE" "pct exec 111 -- sh -c 'cd /etc/orbita && chmod 600 home.json.new commands.json.new && mv home.json.new home.json && mv commands.json.new commands.json && systemctl restart orbita-home-mcp orbita-station-adapter'"
+  for _ in $(seq 1 30); do
+    if ssh -o ConnectTimeout=10 "root@$PVE" "pct exec 111 -- curl -sf -m 2 http://127.0.0.1:8081/health" >/dev/null; then
+      echo "home-config applied"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "adapter did not become healthy; check: pct exec 111 -- journalctl -u orbita-station-adapter -n 50" >&2
+  exit 1
+}
+
 for target in "${targets[@]}"; do
   case "$target" in
     gpu-idle) deploy_gpu_idle ;;
+    home-config) deploy_home_config ;;
     quasar)
       deploy_one quasar 111 orbita-quasar /usr/local/bin/orbita-quasar \
         orbita-quasar.service http://127.0.0.1:31121/health

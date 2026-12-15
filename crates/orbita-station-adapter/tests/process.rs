@@ -12,8 +12,8 @@ use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use orbita_contracts::{DeviceAction, InboundEvent};
 use orbita_station_adapter::{
-    AppState, Core, CoreTurn, CurtainFastPath, HomeFastPath, Identity, IntentClassifier, McpHome,
-    NasBackend, NasConfig, NasConfirmations, NasController, Prediction, Slot, build_router,
+    AppState, Core, CoreTurn, HomeFastPath, Identity, McpHome, NasBackend, NasConfig,
+    NasConfirmations, NasController, build_router,
     home::{HomeCommandResult, HomeCommands, HomeDevice},
     schedule::{Commitment, Delivery, Scheduler},
     server::{EMPTY_REPLY, FALLBACK_REPLY},
@@ -38,92 +38,17 @@ impl Core for FakeCore {
     }
 }
 
-/// Stand-in for the offline model in end-to-end tests: a handful of phrases
-/// with the same labels the real model emits. The model artifact is 28 MB and
-/// lives outside git, so the executor contract is tested with this stub; the
-/// model itself is validated by live evaluation.
-struct TestModel;
-
-impl IntentClassifier for TestModel {
-    fn classify(&self, text: &str) -> Result<Prediction> {
-        Ok(rule_prediction(text))
-    }
-}
-
-fn slot(label: &str, text: &str) -> Slot {
-    Slot {
-        label: label.into(),
-        text: text.into(),
-    }
-}
-
-fn area_after(text: &str) -> Option<Slot> {
-    text.rsplit_once(" в ")
-        .map(|(_, area)| slot("AREA", area.trim()))
-}
-
-fn rule_prediction(text: &str) -> Prediction {
-    let lower = text.to_lowercase().replace('ё', "е");
-    let prediction = |intent: &str, domain: &str, slots: Vec<Slot>| Prediction {
-        intent: intent.into(),
-        domain: domain.into(),
-        confidence: 0.99,
-        slots,
-    };
-    if let Some((_, duration)) = lower.rsplit_once(" на ")
-        && lower.contains("таймер")
-    {
-        return prediction(
-            "timer_start",
-            "timer",
-            vec![slot("DURATION", duration.trim())],
-        );
-    }
-    if lower.contains("напомни") {
-        return prediction("reminder", "reminder", Vec::new());
-    }
-    if lower.contains("громче") || lower.contains("громкость") || lower.contains("громко")
-    {
-        return prediction("station_volume", "station", Vec::new());
-    }
-    if lower.contains("свет") {
-        let intent = if lower.contains("выключ") || lower.contains("погас") {
-            "light_off"
-        } else {
-            "light_on"
-        };
-        let slots = area_after(&lower).into_iter().collect();
-        return prediction(intent, "light", slots);
-    }
-    if lower.contains("штор") {
-        let intent = if lower.contains("закрой") {
-            "cover_close"
-        } else if lower.contains("останов") {
-            "cover_stop"
-        } else {
-            "cover_open"
-        };
-        let slots = area_after(&lower).into_iter().collect();
-        return prediction(intent, "cover", slots);
-    }
-    if lower.contains("nas") {
-        let intent = if lower.contains("включи") {
-            "nas_on"
-        } else if lower.contains("выключи") {
-            "nas_off"
-        } else {
-            "nas_status"
-        };
-        return prediction(intent, "nas", Vec::new());
-    }
-    prediction("none", "none", Vec::new())
-}
-
-/// `AppState` with the stub classifier and no journal side effects.
 fn test_state(core: Arc<dyn Core>, identity: Identity, core_name: &str) -> AppState {
-    let mut state = AppState::new(core, identity, core_name);
-    state.intent_model = Some(Arc::new(TestModel));
-    state
+    AppState::new(core, identity, core_name)
+}
+
+/// The real command catalogue from `deploy/home/commands.json`.
+fn catalogue() -> Arc<orbita_intents::catalogue::Catalogue> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../deploy/home/commands.json"
+    );
+    Arc::new(orbita_intents::catalogue::Catalogue::from_path(path).unwrap())
 }
 
 fn prepare() -> Value {
@@ -180,6 +105,7 @@ impl HomeCommands for FakeHome {
 fn light(id: &str, room: &str) -> HomeDevice {
     HomeDevice {
         id: id.into(),
+        name: None,
         room: room.into(),
         kind: "light".into(),
         aliases: Vec::new(),
@@ -195,6 +121,7 @@ fn light(id: &str, room: &str) -> HomeDevice {
 fn curtain(id: &str, room: &str, alias: &str) -> HomeDevice {
     HomeDevice {
         id: id.into(),
+        name: None,
         room: room.into(),
         kind: "curtain".into(),
         aliases: vec![alias.into()],
@@ -309,11 +236,8 @@ async fn intents_run_locally_without_the_core() {
 async fn serve_home(core: Arc<FakeCore>, home: Arc<FakeHome>) -> String {
     let mut state = test_state(core, identity(), "fake");
     state.home = Some(Arc::new(HomeFastPath::new(
-        home.clone(),
-        Duration::from_secs(60),
-    )));
-    state.curtains = Some(Arc::new(CurtainFastPath::new(
         home,
+        catalogue(),
         Duration::from_secs(60),
     )));
     let addr = serve_state(state).await;
@@ -349,8 +273,8 @@ async fn curtain_intent_opens_both_hall_motors_without_the_core() {
     let core = Arc::new(FakeCore::default());
     let home = Arc::new(FakeHome {
         devices: vec![
-            curtain("dooya_0x0401", "зал", "левая штора в зале"),
-            curtain("dooya_0x0402", "зал", "правая штора в зале"),
+            curtain("dooya_0x0401", "гостиная", "левая"),
+            curtain("dooya_0x0402", "гостиная", "правая"),
         ],
         calls: Mutex::new(Vec::new()),
     });
@@ -389,6 +313,7 @@ async fn home_intent_works_against_the_real_home_mcp() {
     let mut state = test_state(core.clone(), identity(), "fake");
     state.home = Some(Arc::new(HomeFastPath::new(
         Arc::new(McpHome::new(format!("http://{addr}/mcp"), None)),
+        catalogue(),
         Duration::from_secs(60),
     )));
     let url = format!("ws://{}/process", serve_state(state).await);
@@ -445,7 +370,7 @@ async fn home_health_reads_the_state_without_the_core() {
 }
 
 #[tokio::test]
-async fn a_command_for_an_unknown_room_goes_to_the_core() {
+async fn a_command_without_a_device_in_the_room_is_refused_locally() {
     let core = Arc::new(FakeCore::default());
     let home = Arc::new(FakeHome {
         devices: vec![light("light_hall", "гостиная")],
@@ -453,8 +378,10 @@ async fn a_command_for_an_unknown_room_goes_to_the_core() {
     });
     let url = serve_home(core.clone(), home.clone()).await;
 
-    process(&url, None, "включи свет").await;
-    assert_eq!(core.events.lock().unwrap().len(), 1);
+    // The station is in the nursery; the only light is in the living room.
+    let reply = process(&url, None, "включи свет").await;
+    assert_eq!(reply["text"], "Не нашла такое устройство.");
+    assert!(core.events.lock().unwrap().is_empty());
     assert!(home.calls.lock().unwrap().is_empty());
 }
 
@@ -468,7 +395,7 @@ async fn dry_run_plans_and_does_nothing() {
     let url = serve_home(core.clone(), home.clone()).await;
 
     let planned = process_with(&url, None, "включи свет в детской", true).await;
-    assert_eq!(planned["text"], "Проверка: включила бы свет.");
+    assert_eq!(planned["text"], "Проверка: Включаю свет.");
     assert!(planned["directives"].as_array().unwrap().is_empty());
     assert!(home.calls.lock().unwrap().is_empty());
     assert!(core.events.lock().unwrap().is_empty());

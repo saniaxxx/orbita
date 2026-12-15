@@ -457,6 +457,7 @@ fn device_from_view(home: &Home, view: DeviceView) -> Device {
         id: view.id,
         room: view.room.unwrap_or_default(),
         kind: view.kind,
+        name: config.and_then(|device| device.name.clone()),
         aliases: config
             .map(|device| device.aliases.clone())
             .unwrap_or_default(),
@@ -672,6 +673,7 @@ mod tests {
             },
             devices: vec![DeviceConfig {
                 id: "light".to_owned(),
+                name: None,
                 room: Some("кухня".to_owned()),
                 kind: "light".to_owned(),
                 integration: "wirenboard".to_owned(),

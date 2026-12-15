@@ -71,6 +71,7 @@ impl FakeHome {
                     id: id.to_owned(),
                     room: room.to_owned(),
                     kind: kind.to_owned(),
+                    name: None,
                     aliases: Vec::new(),
                     state,
                     updated_ms: now,

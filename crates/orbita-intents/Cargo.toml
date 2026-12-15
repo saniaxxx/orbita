@@ -9,3 +9,6 @@ description = "Deterministic voice intents (volume, timers) shared by the agent 
 [dependencies]
 chrono.workspace = true
 regex.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true

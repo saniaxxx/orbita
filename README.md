@@ -50,7 +50,7 @@ Sber — `.111`.
 | `orbita-core` | env-конфиг, логи, общие ошибки |
 | `orbita-proto` | prost-типы AAPI из вендоренных `.proto` |
 | `orbita-quasar` | Rust-облако станции: sync, OAuth, директивы, HTTP/WS |
-| `orbita-station-adapter` | `/process`, intent-модель, fast paths, планировщик, директивы |
+| `orbita-station-adapter` | `/process`, справочник команд, планировщик, директивы |
 | `orbita-asr` | GigaAM v4 + TEN VAD, WebSocket `:8006` |
 | `orbita-tts-piper` / `alisa-rs-cpu` | Rust Piper TTS, Opus 48 кГц |
 | `orbita-home` / `orbita-home-mcp` | Wiren Board MQTT и MCP-фасад |

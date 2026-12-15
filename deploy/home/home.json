@@ -14,10 +14,6 @@
       "kind": "light",
       "integration": "wirenboard",
       "external_id": "wb-mr6cv3_93/K1",
-      "aliases": [
-        "детская",
-        "свет детская"
-      ],
       "meta_error_topic": "/devices/wb-mr6cv3_93/controls/K1/meta/error",
       "capabilities": [
         {
@@ -39,15 +35,6 @@
       "kind": "light",
       "integration": "wirenboard",
       "external_id": "wb-mr6cv3_93/K2",
-      "aliases": [
-        "гостиная",
-        "гостинная",
-        "гостиной",
-        "гостиную",
-        "свет в гостиной",
-        "свет в гостиную",
-        "свет гостинная"
-      ],
       "meta_error_topic": "/devices/wb-mr6cv3_93/controls/K2/meta/error",
       "capabilities": [
         {
@@ -69,10 +56,6 @@
       "kind": "light",
       "integration": "wirenboard",
       "external_id": "wb-mr6cv3_105/K1",
-      "aliases": [
-        "кабинет",
-        "свет кабинет"
-      ],
       "meta_error_topic": "/devices/wb-mr6cv3_105/controls/K1/meta/error",
       "capabilities": [
         {
@@ -94,10 +77,6 @@
       "kind": "light",
       "integration": "wirenboard",
       "external_id": "wb-mr6cv3_105/K2",
-      "aliases": [
-        "свет спальня",
-        "спальня"
-      ],
       "meta_error_topic": "/devices/wb-mr6cv3_105/controls/K2/meta/error",
       "capabilities": [
         {
@@ -115,13 +94,15 @@
     },
     {
       "id": "wb-mr6cv3_105_k3",
-      "room": "прикроватный 1",
+      "room": "спальня",
       "kind": "light",
+      "name": "прикроватный 1",
       "integration": "wirenboard",
       "external_id": "wb-mr6cv3_105/K3",
       "aliases": [
-        "прикроватный 1",
-        "свет прикроватный 1"
+        "прикроватный",
+        "прикроватный один",
+        "прикроватный первый"
       ],
       "meta_error_topic": "/devices/wb-mr6cv3_105/controls/K3/meta/error",
       "capabilities": [
@@ -140,13 +121,15 @@
     },
     {
       "id": "wb-mr6cv3_105_k4",
-      "room": "прикроватный 2",
+      "room": "спальня",
       "kind": "light",
+      "name": "прикроватный 2",
       "integration": "wirenboard",
       "external_id": "wb-mr6cv3_105/K4",
       "aliases": [
-        "прикроватный 2",
-        "свет прикроватный 2"
+        "прикроватный",
+        "прикроватный два",
+        "прикроватный второй"
       ],
       "meta_error_topic": "/devices/wb-mr6cv3_105/controls/K4/meta/error",
       "capabilities": [
@@ -169,10 +152,6 @@
       "kind": "light",
       "integration": "wirenboard",
       "external_id": "wb-mr6cv3_105/K5",
-      "aliases": [
-        "гардероб",
-        "свет гардероб"
-      ],
       "meta_error_topic": "/devices/wb-mr6cv3_105/controls/K5/meta/error",
       "capabilities": [
         {
@@ -194,10 +173,6 @@
       "kind": "light",
       "integration": "wirenboard",
       "external_id": "wb-mr6cv3_105/K6",
-      "aliases": [
-        "свет фасад",
-        "фасад"
-      ],
       "meta_error_topic": "/devices/wb-mr6cv3_105/controls/K6/meta/error",
       "capabilities": [
         {
@@ -215,13 +190,13 @@
     },
     {
       "id": "wb-mr6cv3_124_k1",
-      "room": "остров",
+      "room": "кухня",
       "kind": "light",
+      "name": "остров",
       "integration": "wirenboard",
       "external_id": "wb-mr6cv3_124/K1",
       "aliases": [
-        "остров",
-        "свет остров"
+        "над островом"
       ],
       "meta_error_topic": "/devices/wb-mr6cv3_124/controls/K1/meta/error",
       "capabilities": [
@@ -244,10 +219,6 @@
       "kind": "light",
       "integration": "wirenboard",
       "external_id": "wb-mr6cv3_124/K2",
-      "aliases": [
-        "кухня",
-        "свет кухня"
-      ],
       "meta_error_topic": "/devices/wb-mr6cv3_124/controls/K2/meta/error",
       "capabilities": [
         {
@@ -269,10 +240,6 @@
       "kind": "light",
       "integration": "wirenboard",
       "external_id": "wb-mr6cv3_124/K3",
-      "aliases": [
-        "свет тамбур",
-        "тамбур"
-      ],
       "meta_error_topic": "/devices/wb-mr6cv3_124/controls/K3/meta/error",
       "capabilities": [
         {
@@ -294,10 +261,6 @@
       "kind": "light",
       "integration": "wirenboard",
       "external_id": "wb-mr6cv3_124/K4",
-      "aliases": [
-        "прихожая",
-        "свет прихожая"
-      ],
       "meta_error_topic": "/devices/wb-mr6cv3_124/controls/K4/meta/error",
       "capabilities": [
         {
@@ -319,10 +282,6 @@
       "kind": "light",
       "integration": "wirenboard",
       "external_id": "wb-mr6cv3_124/K5",
-      "aliases": [
-        "котельная",
-        "свет котельная"
-      ],
       "meta_error_topic": "/devices/wb-mr6cv3_124/controls/K5/meta/error",
       "capabilities": [
         {
@@ -344,10 +303,6 @@
       "kind": "light",
       "integration": "wirenboard",
       "external_id": "wb-mr6cv3_124/K6",
-      "aliases": [
-        "кладовка",
-        "свет кладовка"
-      ],
       "meta_error_topic": "/devices/wb-mr6cv3_124/controls/K6/meta/error",
       "capabilities": [
         {
@@ -369,10 +324,6 @@
       "kind": "light",
       "integration": "wirenboard",
       "external_id": "wb-mdm3_169/K1",
-      "aliases": [
-        "коридор",
-        "свет коридор"
-      ],
       "meta_error_topic": "/devices/wb-mdm3_169/controls/K1/meta/error",
       "capabilities": [
         {
@@ -408,10 +359,6 @@
       "kind": "light",
       "integration": "wirenboard",
       "external_id": "wb-mdm3_169/K2",
-      "aliases": [
-        "свет туалет",
-        "туалет"
-      ],
       "meta_error_topic": "/devices/wb-mdm3_169/controls/K2/meta/error",
       "capabilities": [
         {
@@ -447,10 +394,6 @@
       "kind": "light",
       "integration": "wirenboard",
       "external_id": "wb-mdm3_169/K3",
-      "aliases": [
-        "сауна",
-        "свет сауна"
-      ],
       "meta_error_topic": "/devices/wb-mdm3_169/controls/K3/meta/error",
       "capabilities": [
         {
@@ -486,10 +429,6 @@
       "kind": "light",
       "integration": "wirenboard",
       "external_id": "wb-mdm3_158/K1",
-      "aliases": [
-        "душевая",
-        "свет душевая"
-      ],
       "meta_error_topic": "/devices/wb-mdm3_158/controls/K1/meta/error",
       "capabilities": [
         {
@@ -525,10 +464,6 @@
       "kind": "light",
       "integration": "wirenboard",
       "external_id": "wb-mdm3_158/K2",
-      "aliases": [
-        "свет столовая",
-        "столовая"
-      ],
       "meta_error_topic": "/devices/wb-mdm3_158/controls/K2/meta/error",
       "capabilities": [
         {
@@ -560,14 +495,10 @@
     },
     {
       "id": "wb-mdm3_158_k3",
-      "room": "туалет спальня",
+      "room": "туалет спальни",
       "kind": "light",
       "integration": "wirenboard",
       "external_id": "wb-mdm3_158/K3",
-      "aliases": [
-        "свет туалет спальня",
-        "туалет спальня"
-      ],
       "meta_error_topic": "/devices/wb-mdm3_158/controls/K3/meta/error",
       "capabilities": [
         {
@@ -603,7 +534,6 @@
       "kind": "curtain",
       "integration": "wirenboard",
       "external_id": "dooya_0x0101",
-      "aliases": ["штора в спальне", "штора спальня"],
       "meta_error_topic": "/devices/dooya_0x0101/controls/Position/meta/error",
       "capabilities": [
         {
@@ -637,7 +567,6 @@
       "kind": "curtain",
       "integration": "wirenboard",
       "external_id": "dooya_0x0201",
-      "aliases": ["штора в детской", "штора детская"],
       "meta_error_topic": "/devices/dooya_0x0201/controls/Position/meta/error",
       "capabilities": [
         {
@@ -671,7 +600,6 @@
       "kind": "curtain",
       "integration": "wirenboard",
       "external_id": "dooya_0x0301",
-      "aliases": ["штора в кабинете", "штора кабинет"],
       "meta_error_topic": "/devices/dooya_0x0301/controls/Position/meta/error",
       "capabilities": [
         {
@@ -701,11 +629,14 @@
     },
     {
       "id": "dooya_0x0401",
-      "room": "зал",
+      "room": "гостиная",
       "kind": "curtain",
+      "name": "левая",
       "integration": "wirenboard",
       "external_id": "dooya_0x0401",
-      "aliases": ["левая штора в зале", "штора зал левая"],
+      "aliases": [
+        "слева"
+      ],
       "meta_error_topic": "/devices/dooya_0x0401/controls/Position/meta/error",
       "capabilities": [
         {
@@ -735,11 +666,14 @@
     },
     {
       "id": "dooya_0x0402",
-      "room": "зал",
+      "room": "гостиная",
       "kind": "curtain",
+      "name": "правая",
       "integration": "wirenboard",
       "external_id": "dooya_0x0402",
-      "aliases": ["правая штора в зале", "штора зал правая"],
+      "aliases": [
+        "справа"
+      ],
       "meta_error_topic": "/devices/dooya_0x0402/controls/Position/meta/error",
       "capabilities": [
         {

@@ -13,8 +13,9 @@
 //! - `STREAM_REPLIES` — send the first sentence of a core reply early (D-19);
 //!   TS-quasar must run with `PROCESSOR_STREAMING=true`;
 //! - `HOME_MCP_URL` (e.g. `http://192.168.250.103:8897/mcp`), optional
-//!   `HOME_MCP_TOKEN` and `HOME_DEVICES_TTL_SECS` (default 60) — fast path for
-//!   lights (D-27). Without the URL every turn goes to the core.
+//!   `HOME_MCP_TOKEN`, `HOME_DEVICES_TTL_SECS` (default 60) and
+//!   `HOME_COMMANDS` (default `/etc/orbita/commands.json`) — home commands
+//!   from the catalogue (D-39). Without the URL they go to the agent.
 //! - `NAS_ENABLED` (default true) and the NAS block: `NAS_HOST`, `NAS_MAC`,
 //!   `NAS_BROADCAST`, `NAS_WOL_PORT`, `NAS_SSH_USER`, `NAS_SSH_KEY`,
 //!   `NAS_PROXMOX_PORT`, `NAS_CONFIRM_TTL_SECS` — voice control of the Proxmox
@@ -23,11 +24,9 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
-use orbita_intent_model::IntentModel;
 use orbita_station_adapter::{
-    AgentConfig, AgentCore, AppState, CurtainFastPath, HomeFastPath, Identity, IntentJournal,
-    McpHome, McpSearch, McpTv, NasConfig, NasConfirmations, NasController, SearchFastPath,
-    TvFastPath, build_router,
+    AgentConfig, AgentCore, AppState, HomeFastPath, Identity, McpHome, McpSearch, McpTv, NasConfig,
+    NasConfirmations, NasController, SearchFastPath, TvFastPath, build_router,
     schedule::{NativeScheduler, Notifier, QuasarNotifier, Scheduler, TelegramNotifier},
 };
 
@@ -96,12 +95,11 @@ async fn main() -> Result<()> {
         let ttl: u64 =
             orbita_core::env_parse("HOME_DEVICES_TTL_SECS", 60u64).map_err(anyhow::Error::msg)?;
         let token = non_empty("HOME_MCP_TOKEN");
+        let commands_path = orbita_core::env_or("HOME_COMMANDS", "/etc/orbita/commands.json");
+        let catalogue = orbita_intents::catalogue::Catalogue::from_path(&commands_path)?;
         state.home = Some(Arc::new(HomeFastPath::new(
-            Arc::new(McpHome::new(url.clone(), token.clone())),
-            Duration::from_secs(ttl),
-        )));
-        state.curtains = Some(Arc::new(CurtainFastPath::new(
             Arc::new(McpHome::new(url, token)),
+            Arc::new(catalogue),
             Duration::from_secs(ttl),
         )));
     }
@@ -117,19 +115,6 @@ async fn main() -> Result<()> {
             non_empty("SEARCH_MCP_TOKEN"),
         )))));
     }
-    state.intent_threshold =
-        orbita_core::env_parse("INTENT_MODEL_THRESHOLD", 0.50f32).map_err(anyhow::Error::msg)?;
-    if let Some(dir) = non_empty("INTENT_MODEL_DIR") {
-        match IntentModel::load(&dir) {
-            Ok(model) => state.intent_model = Some(Arc::new(model)),
-            Err(error) => {
-                tracing::warn!(error = format!("{error:#}"), %dir, "intent model not loaded")
-            }
-        }
-    }
-    let journal_path = non_empty("INTENT_JOURNAL_PATH")
-        .unwrap_or_else(|| "/var/lib/orbita/intent-misses.jsonl".to_owned());
-    state.journal = Some(Arc::new(IntentJournal::new(journal_path)));
     if orbita_core::env_bool("NAS_ENABLED", true).map_err(anyhow::Error::msg)? {
         let config = NasConfig::from_env()?;
         state.nas_confirm = NasConfirmations::new(config.confirm_ttl);
@@ -138,9 +123,6 @@ async fn main() -> Result<()> {
     tracing::info!(
         scheduling = state.scheduler.is_some(),
         home = state.home.is_some(),
-        curtains = state.curtains.is_some(),
-        intent_model = state.intent_model.is_some(),
-        intent_journal = state.journal.is_some(),
         tv = state.tv.is_some(),
         search = state.search.is_some(),
         nas = state.nas.is_some(),

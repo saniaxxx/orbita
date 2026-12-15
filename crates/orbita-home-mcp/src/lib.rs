@@ -51,6 +51,9 @@ pub struct Device {
     pub id: String,
     pub room: String,
     pub kind: String,
+    /// Lamp or side name (`DeviceConfig::name`); absent for a main light.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Configured voice/panel aliases; empty is omitted from JSON.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,

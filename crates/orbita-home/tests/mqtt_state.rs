@@ -20,6 +20,7 @@ fn config(url: String) -> HomeConfig {
     let devices = (0..DEVICES)
         .map(|index| DeviceConfig {
             id: format!("light{index}"),
+            name: None,
             room: None,
             kind: "light".to_owned(),
             integration: "wirenboard".to_owned(),

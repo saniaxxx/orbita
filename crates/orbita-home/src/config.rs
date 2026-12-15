@@ -136,6 +136,7 @@ mod tests {
             },
             devices: vec![DeviceConfig {
                 id: "light".to_owned(),
+                name: None,
                 room: Some("living".to_owned()),
                 kind: "light".to_owned(),
                 integration: "wirenboard".to_owned(),

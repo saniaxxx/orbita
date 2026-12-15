@@ -1,9 +1,9 @@
-//! Fast path for common home commands (D-27, D-28, D-29).
+//! Home commands from the catalogue (D-39, D-28, D-29).
 //!
-//! The intent layer parses a light command, resolves it to exactly one device
-//! through home-MCP and executes it without the core. Anything ambiguous —
-//! several devices in the room, an unknown room, a capability the device does
-//! not expose, MCP down — returns `None`, and the turn goes to the core.
+//! `commands.json` turns a phrase into a kind, a capability and a value; the
+//! home-MCP catalogue gives the devices. Every addressed device gets the
+//! command; a phrase that is not a command returns `None` and goes to the
+//! agent.
 
 use std::{
     sync::Arc,
@@ -12,10 +12,10 @@ use std::{
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use orbita_intents::home::{self, HomeAction, HomeIntent};
+use orbita_intents::catalogue::{Catalogue, CommandValue, Device};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::{sync::Mutex, task::JoinSet};
 
 /// The part of home-MCP the fast path needs. A fake implements it in tests.
 #[async_trait]
@@ -35,6 +35,9 @@ pub struct HomeDevice {
     pub id: String,
     pub room: String,
     pub kind: String,
+    /// Lamp or side name; `None` is the main light of the room.
+    #[serde(default)]
+    pub name: Option<String>,
     #[serde(default)]
     pub aliases: Vec<String>,
     #[serde(default)]
@@ -132,25 +135,29 @@ impl HomeCommands for McpHome {
     }
 }
 
-/// One resolved command, ready to execute.
+/// The conclusion of a home command, before rendering.
 #[derive(Debug, Clone, PartialEq)]
-pub struct HomePlan {
-    pub device_id: String,
-    pub capability: &'static str,
-    pub value: Value,
-    pub intent: HomeIntent,
+pub enum HomeOutcome {
+    /// Every device accepted the command.
+    Done(String),
+    /// `dry_run`: what would happen, nothing was sent.
+    Planned(String),
+    /// No device, or some devices did not accept the command.
+    Failed(String),
 }
 
 pub struct HomeFastPath {
     commands: Arc<dyn HomeCommands>,
+    catalogue: Arc<Catalogue>,
     ttl: Duration,
     cache: Mutex<Option<(Instant, Vec<HomeDevice>)>>,
 }
 
 impl HomeFastPath {
-    pub fn new(commands: Arc<dyn HomeCommands>, ttl: Duration) -> Self {
+    pub fn new(commands: Arc<dyn HomeCommands>, catalogue: Arc<Catalogue>, ttl: Duration) -> Self {
         Self {
             commands,
+            catalogue,
             ttl,
             cache: Mutex::new(None),
         }
@@ -214,102 +221,113 @@ impl HomeFastPath {
         }
     }
 
-    /// Resolve a phrase to one device and one capability. `None` means «not
-    /// mine»: the core sees the phrase and asks or answers.
-    pub async fn plan(&self, text: &str, event_room: Option<&str>) -> Option<HomePlan> {
-        if !home::looks_like_light(text) {
-            return None;
-        }
-        let devices = self.devices().await.ok()?;
-        let mut rooms: Vec<&str> = devices.iter().map(|device| device.room.as_str()).collect();
-        rooms.sort_unstable();
-        rooms.dedup();
-        let intent = home::parse(text, event_room, &rooms)?;
-        let room = intent.room.as_deref()?;
-        let candidates: Vec<&HomeDevice> = devices
-            .iter()
-            .filter(|device| device.kind == "light" && same_room(&device.room, room))
-            .collect();
-        let [device] = candidates.as_slice() else {
-            // No light or several lights in the room: not a fast path.
-            return None;
-        };
-        let (capability, value) = match intent.action {
-            HomeAction::On => ("on_off", json!(true)),
-            HomeAction::Off => ("on_off", json!(false)),
-            HomeAction::SetLevel(level) => ("brightness", json!(level)),
-            HomeAction::Brighter | HomeAction::Dimmer => {
-                let current = device.state.get("brightness").and_then(Value::as_f64)?;
-                let step = if intent.action == HomeAction::Brighter {
-                    20.0
-                } else {
-                    -20.0
-                };
-                ("brightness", json!((current + step).clamp(1.0, 100.0)))
-            }
-        };
-        if !device.writable.iter().any(|item| item == capability) {
-            return None;
-        }
-        Some(HomePlan {
-            device_id: device.id.clone(),
-            capability,
-            value,
-            intent,
-        })
-    }
-
-    pub async fn execute(&self, plan: &HomePlan, request_id: &str) -> Result<HomeCommandResult> {
-        self.commands
-            .command(
-                &plan.device_id,
-                plan.capability,
-                plan.value.clone(),
-                request_id,
-            )
-            .await
-    }
-}
-
-/// Canonical room names come from the same catalogue, so a straight compare
-/// is enough; the stem compare covers configured variants («гостиная» vs
-/// «Гостиная»).
-fn same_room(left: &str, right: &str) -> bool {
-    let normalize = |value: &str| value.trim().to_lowercase().replace('ё', "е");
-    let (left, right) = (normalize(left), normalize(right));
-    left == right || home::stem(&left) == home::stem(&right)
-}
-
-/// The conclusion of a fast-path turn, before rendering.
-#[derive(Debug, Clone, PartialEq)]
-pub enum HomeOutcome {
-    /// Executed (or accepted by a simulated backend).
-    Done(String),
-    /// `dry_run`: the plan, nothing was sent.
-    Planned(String),
-    /// home-MCP refused or failed: the core should answer instead.
-    Fallthrough(Option<String>),
-}
-
-impl HomeFastPath {
+    /// Parse, resolve and execute a home command. `None`: not a command.
     pub async fn run(
         &self,
         text: &str,
-        event_room: Option<&str>,
+        station_room: Option<&str>,
         request_id: &str,
         dry_run: bool,
-    ) -> Option<(HomeOutcome, HomePlan)> {
-        let plan = self.plan(text, event_room).await?;
-        if dry_run {
-            return Some((HomeOutcome::Planned(plan.intent.dry_run_reply()), plan));
-        }
-        let reply = plan.intent.reply();
-        match self.execute(&plan, request_id).await {
-            Ok(result) if matches!(result.status.as_str(), "executed" | "simulated") => {
-                Some((HomeOutcome::Done(reply), plan))
+    ) -> Option<HomeOutcome> {
+        let devices = match self.devices().await {
+            Ok(devices) => devices,
+            Err(error) => {
+                tracing::warn!(error = format!("{error:#}"), "home devices unavailable");
+                return None;
             }
-            Ok(result) => Some((HomeOutcome::Fallthrough(result.reason), plan)),
-            Err(error) => Some((HomeOutcome::Fallthrough(Some(format!("{error:#}"))), plan)),
+        };
+        let view: Vec<Device<'_>> = devices.iter().map(device_view).collect();
+        let command = self.catalogue.parse(text, station_room, &view)?;
+        let targets = self.catalogue.targets(&command, &view);
+        let ids: Vec<&str> = targets.iter().map(|device| device.id).collect();
+        tracing::info!(
+            kind = %command.kind,
+            capability = %command.capability,
+            value = ?command.value,
+            room = command.room.as_deref().unwrap_or(""),
+            devices = ?ids,
+            dry_run,
+            "home command"
+        );
+        if targets.is_empty() {
+            return Some(HomeOutcome::Failed("Не нашла такое устройство.".to_owned()));
+        }
+        if dry_run {
+            return Some(HomeOutcome::Planned(format!("Проверка: {}", command.reply)));
+        }
+
+        let mut tasks = JoinSet::new();
+        let several = targets.len() > 1;
+        for target in &targets {
+            let device = devices
+                .iter()
+                .find(|device| device.id == target.id)
+                .expect("target comes from devices");
+            let Some(value) = command_value(device, &command.capability, &command.value) else {
+                tasks.spawn(std::future::ready((device.id.clone(), false)));
+                continue;
+            };
+            let commands = Arc::clone(&self.commands);
+            let id = device.id.clone();
+            let capability = command.capability.clone();
+            let request_id = if several {
+                format!("{request_id}:{id}")
+            } else {
+                request_id.to_owned()
+            };
+            tasks.spawn(async move {
+                let accepted = match commands.command(&id, &capability, value, &request_id).await {
+                    Ok(result) => matches!(result.status.as_str(), "executed" | "simulated"),
+                    Err(error) => {
+                        tracing::warn!(device = %id, error = format!("{error:#}"), "home command failed");
+                        false
+                    }
+                };
+                (id, accepted)
+            });
+        }
+        let mut accepted = 0;
+        let mut failed = Vec::new();
+        while let Some(result) = tasks.join_next().await {
+            match result {
+                Ok((_, true)) => accepted += 1,
+                Ok((id, false)) => failed.push(id),
+                Err(error) => failed.push(format!("task: {error}")),
+            }
+        }
+        if failed.is_empty() {
+            return Some(HomeOutcome::Done(command.reply));
+        }
+        tracing::warn!(failed = ?failed, accepted, "home command not accepted");
+        Some(HomeOutcome::Failed(if accepted == 0 {
+            "Не получилось.".to_owned()
+        } else {
+            "Не все устройства ответили.".to_owned()
+        }))
+    }
+}
+
+fn device_view(device: &HomeDevice) -> Device<'_> {
+    Device {
+        id: &device.id,
+        room: &device.room,
+        kind: &device.kind,
+        name: device.name.as_deref(),
+        aliases: &device.aliases,
+    }
+}
+
+/// The value to send, or `None` when the device cannot take the command: no
+/// such writable capability, or no current value to step from.
+fn command_value(device: &HomeDevice, capability: &str, value: &CommandValue) -> Option<Value> {
+    if !device.writable.iter().any(|item| item == capability) {
+        return None;
+    }
+    match value {
+        CommandValue::Set(value) => Some(value.clone()),
+        CommandValue::Step(step) => {
+            let current = device.state.get(capability).and_then(Value::as_f64)?;
+            Some(json!((current + step).clamp(1.0, 100.0)))
         }
     }
 }
@@ -356,6 +374,7 @@ mod tests {
     fn light(id: &str, room: &str, writable: &[&str], state: Value) -> HomeDevice {
         HomeDevice {
             id: id.into(),
+            name: None,
             room: room.into(),
             kind: "light".into(),
             aliases: Vec::new(),
@@ -377,146 +396,100 @@ mod tests {
     }
 
     fn path(home: Arc<FakeHome>) -> HomeFastPath {
-        HomeFastPath::new(home, Duration::from_secs(60))
+        let catalogue = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../deploy/home/commands.json"
+        );
+        HomeFastPath::new(
+            home,
+            Arc::new(Catalogue::from_path(catalogue).unwrap()),
+            Duration::from_secs(60),
+        )
     }
 
-    #[tokio::test]
-    async fn resolves_a_light_by_room_and_executes_with_the_request_id() {
-        let commands = home(
-            vec![
-                light(
-                    "light_kids",
-                    "детская",
-                    &["on_off"],
-                    json!({"on_off": false}),
-                ),
-                light(
-                    "light_hall",
-                    "гостиная",
-                    &["on_off"],
-                    json!({"on_off": false}),
-                ),
-            ],
-            None,
-        );
-        let fast = path(commands.clone());
-        let (outcome, plan) = fast
-            .run("включи свет в детской", None, "req-7", false)
-            .await
-            .expect("planned");
-        assert_eq!(outcome, HomeOutcome::Done("Включаю свет.".into()));
-        assert_eq!(plan.device_id, "light_kids");
-        assert_eq!(
-            commands.calls.lock().unwrap().as_slice(),
-            &[(
-                "light_kids".into(),
-                "on_off".into(),
-                json!(true),
-                "req-7".into()
-            )]
-        );
+    fn calls(home: &FakeHome) -> Vec<(String, String, Value, String)> {
+        let mut calls = home.calls.lock().unwrap().clone();
+        calls.sort_by(|left, right| left.0.cmp(&right.0));
+        calls
     }
 
-    #[tokio::test]
-    async fn uses_the_room_of_the_interface() {
-        let commands = home(
-            vec![light("light_kids", "детская", &["on_off"], json!({}))],
-            None,
-        );
-        let fast = path(commands);
-        let (outcome, _) = fast
-            .run("включи свет", Some("детская"), "req-8", false)
-            .await
-            .unwrap();
-        assert_eq!(outcome, HomeOutcome::Done("Включаю свет.".into()));
-    }
-
-    #[tokio::test]
-    async fn brightness_is_relative_to_the_reported_level() {
-        let commands = home(
-            vec![light(
-                "dimmer",
-                "кухня",
+    fn bedroom() -> Vec<HomeDevice> {
+        let mut lamp = light("lamp", "спальня", &["on_off"], json!({"on_off": false}));
+        lamp.name = Some("прикроватный 1".into());
+        vec![
+            light("top", "спальня", &["on_off"], json!({"on_off": false})),
+            lamp,
+            light(
+                "kids",
+                "детская",
                 &["on_off", "brightness"],
-                json!({"brightness": 34}),
-            )],
-            None,
-        );
-        let fast = path(commands.clone());
-        fast.run("сделай поярче", Some("кухня"), "req-9", false)
-            .await
-            .unwrap();
-        assert_eq!(commands.calls.lock().unwrap()[0].2, json!(54.0));
-        fast.run("потемнее", Some("кухня"), "req-10", false)
-            .await
-            .unwrap();
-        assert_eq!(commands.calls.lock().unwrap()[1].2, json!(14.0));
+                json!({"brightness": 50}),
+            ),
+        ]
     }
 
     #[tokio::test]
-    async fn refuses_ambiguous_or_unsupported_commands() {
-        // Two lights in the room.
-        let commands = home(
-            vec![
-                light("a", "кухня", &["on_off"], json!({})),
-                light("b", "кухня", &["on_off"], json!({})),
-            ],
-            None,
-        );
-        assert!(
-            path(commands)
-                .run("включи свет", Some("кухня"), "req", false)
-                .await
-                .is_none()
-        );
-        // A light without brightness; «поярче» must not turn it on.
-        let commands = home(
-            vec![light("a", "кухня", &["on_off"], json!({"on_off": false}))],
-            None,
-        );
-        assert!(
-            path(commands)
-                .run("сделай поярче", Some("кухня"), "req", false)
-                .await
-                .is_none()
-        );
-        // No room at all.
-        assert!(
-            path(home(
-                vec![light("a", "кухня", &["on_off"], json!({}))],
-                None
-            ))
-            .run("включи свет", None, "req", false)
-            .await
-            .is_none()
+    async fn room_light_switches_the_main_light_with_the_request_id() {
+        let commands = home(bedroom(), None);
+        let outcome = path(commands.clone())
+            .run("включи свет в спальне", None, "req-1", false)
+            .await;
+        assert_eq!(outcome, Some(HomeOutcome::Done("Включаю свет.".into())));
+        assert_eq!(
+            calls(&commands),
+            [("top".into(), "on_off".into(), json!(true), "req-1".into())]
         );
     }
 
     #[tokio::test]
-    async fn a_refusal_falls_through_to_the_core() {
-        let commands = home(
-            vec![light("a", "кухня", &["on_off"], json!({}))],
-            Some("denied"),
-        );
-        let (outcome, _) = path(commands)
-            .run("включи свет", Some("кухня"), "req", false)
-            .await
-            .unwrap();
-        assert!(matches!(outcome, HomeOutcome::Fallthrough(_)));
-    }
-
-    #[tokio::test]
-    async fn dry_run_plans_without_calling_the_backend() {
-        let commands = home(vec![light("a", "кухня", &["on_off"], json!({}))], None);
-        let (outcome, plan) = path(commands.clone())
-            .run("выключи свет", Some("кухня"), "req", true)
-            .await
-            .unwrap();
+    async fn all_lights_of_the_room_get_the_command() {
+        let commands = home(bedroom(), None);
+        let outcome = path(commands.clone())
+            .run("выключи весь свет в спальне", None, "req-2", false)
+            .await;
         assert_eq!(
             outcome,
-            HomeOutcome::Planned("Проверка: выключила бы свет.".into())
+            Some(HomeOutcome::Done("Выключаю весь свет.".into()))
         );
-        assert_eq!(plan.device_id, "a");
+        let calls = calls(&commands);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "lamp");
+        assert_eq!(calls[0].3, "req-2:lamp");
+    }
+
+    #[tokio::test]
+    async fn brightness_steps_from_the_reported_level_in_the_station_room() {
+        let commands = home(bedroom(), None);
+        let outcome = path(commands.clone())
+            .run("сделай поярче", Some("детская"), "req-3", false)
+            .await;
+        assert_eq!(outcome, Some(HomeOutcome::Done("Делаю светлее.".into())));
+        assert_eq!(calls(&commands)[0].2, json!(70.0));
+    }
+
+    #[tokio::test]
+    async fn a_rejected_command_is_reported_not_confirmed() {
+        let commands = home(bedroom(), Some("rejected"));
+        let outcome = path(commands.clone())
+            .run("включи свет в спальне", None, "req-4", false)
+            .await;
+        assert_eq!(outcome, Some(HomeOutcome::Failed("Не получилось.".into())));
+    }
+
+    #[tokio::test]
+    async fn not_a_command_and_dry_run() {
+        let commands = home(bedroom(), None);
+        let fast = path(commands.clone());
+        assert_eq!(fast.run("расскажи сказку", None, "r", false).await, None);
+        assert_eq!(fast.run("свет включён?", None, "r", false).await, None);
+        assert_eq!(
+            fast.run("выключи прикроватный 1", None, "r", true).await,
+            Some(HomeOutcome::Planned("Проверка: Выключаю свет.".into()))
+        );
+        assert_eq!(
+            fast.run("открой дверь", Some("спальня"), "r", false).await,
+            Some(HomeOutcome::Failed("Не нашла такое устройство.".into()))
+        );
         assert!(commands.calls.lock().unwrap().is_empty());
     }
 
