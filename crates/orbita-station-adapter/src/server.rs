@@ -79,6 +79,9 @@ pub struct AppState {
     /// Fast path for common home commands (D-27); `None` disables it and
     /// every turn goes to the core.
     pub home: Option<Arc<HomeFastPath>>,
+    /// Command catalogue (`commands.json`): stop phrases; home commands use
+    /// it through `home`.
+    pub commands: Option<Arc<orbita_intents::catalogue::Catalogue>>,
     /// Fast path for TV power and volume; `None` leaves TV phrases to the core.
     pub tv: Option<Arc<TvFastPath>>,
     /// Fast path for current-information questions through search MCP.
@@ -100,6 +103,7 @@ impl AppState {
             stream_replies: false,
             sessions: StationSessions::default(),
             home: None,
+            commands: None,
             tv: None,
             search: None,
             nas: None,
@@ -318,6 +322,28 @@ async fn turn_in_session(
             route: "wake",
             first_part_ms: None,
             should_listen: true,
+        };
+        log_turn(&event, &result, started);
+        return result;
+    }
+
+    // «Стоп»: the station already cut its speech when it heard the wake
+    // word; answer with silence instead of letting the agent say «Стоп.».
+    if state
+        .commands
+        .as_ref()
+        .is_some_and(|commands| commands.is_stop(&event.text))
+    {
+        let result = TurnResult {
+            text: if event.dry_run {
+                "Проверка: замолчала бы.".to_owned()
+            } else {
+                String::new()
+            },
+            directives: Vec::new(),
+            route: "stop",
+            first_part_ms: None,
+            should_listen: false,
         };
         log_turn(&event, &result, started);
         return result;

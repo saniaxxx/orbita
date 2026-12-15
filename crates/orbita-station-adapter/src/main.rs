@@ -91,15 +91,18 @@ async fn main() -> Result<()> {
         orbita_core::env_parse("SESSION_IDLE_SECS", 0u64).map_err(anyhow::Error::msg)?;
     state.sessions =
         orbita_station_adapter::sessions::StationSessions::new(Duration::from_secs(idle));
+    let commands_path = orbita_core::env_or("HOME_COMMANDS", "/etc/orbita/commands.json");
+    let catalogue = Arc::new(orbita_intents::catalogue::Catalogue::from_path(
+        &commands_path,
+    )?);
+    state.commands = Some(Arc::clone(&catalogue));
     if let Some(url) = non_empty("HOME_MCP_URL") {
         let ttl: u64 =
             orbita_core::env_parse("HOME_DEVICES_TTL_SECS", 60u64).map_err(anyhow::Error::msg)?;
         let token = non_empty("HOME_MCP_TOKEN");
-        let commands_path = orbita_core::env_or("HOME_COMMANDS", "/etc/orbita/commands.json");
-        let catalogue = orbita_intents::catalogue::Catalogue::from_path(&commands_path)?;
         state.home = Some(Arc::new(HomeFastPath::new(
             Arc::new(McpHome::new(url, token)),
-            Arc::new(catalogue),
+            catalogue,
             Duration::from_secs(ttl),
         )));
     }

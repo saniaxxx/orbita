@@ -39,7 +39,9 @@ impl Core for FakeCore {
 }
 
 fn test_state(core: Arc<dyn Core>, identity: Identity, core_name: &str) -> AppState {
-    AppState::new(core, identity, core_name)
+    let mut state = AppState::new(core, identity, core_name);
+    state.commands = Some(catalogue());
+    state
 }
 
 /// The real command catalogue from `deploy/home/commands.json`.
@@ -936,4 +938,14 @@ async fn light_phrases_are_not_nas_intents() {
     assert_eq!(nas.status_calls.load(Ordering::SeqCst), 0);
     assert_eq!(nas.wakes.load(Ordering::SeqCst), 0);
     assert_eq!(nas.shutdowns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn stop_is_answered_with_silence_without_the_core() {
+    let core = Arc::new(FakeCore::default());
+    let url = serve(core.clone()).await;
+    let reply = process(&url, None, "Алиса, стоп.").await;
+    assert_eq!(reply["text"], "");
+    assert!(reply["directives"].as_array().unwrap().is_empty());
+    assert!(core.events.lock().unwrap().is_empty());
 }

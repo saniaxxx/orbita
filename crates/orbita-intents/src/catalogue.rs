@@ -31,6 +31,9 @@ pub struct Catalogue {
     /// Negations and state words: the phrase is not a command.
     #[serde(default)]
     pub skip_words: Vec<String>,
+    /// Whole phrases that stop the station: «стоп», «хватит», «замолчи».
+    #[serde(default)]
+    pub stop_phrases: Vec<String>,
     pub kinds: BTreeMap<String, Kind>,
 }
 
@@ -150,6 +153,22 @@ impl Catalogue {
             }
         }
         Ok(())
+    }
+
+    /// «Стоп» and friends: the whole phrase, «пожалуйста» aside, is a stop
+    /// phrase. «Стоп шторы» is a curtain command, not this.
+    pub fn is_stop(&self, text: &str) -> bool {
+        let normalized = normalize(text);
+        let phrase: Vec<&str> = normalized
+            .split_whitespace()
+            .filter(|word| *word != "пожалуйста")
+            .collect();
+        let phrase = phrase.join(" ");
+        !phrase.is_empty()
+            && self
+                .stop_phrases
+                .iter()
+                .any(|stop| normalize(stop) == phrase)
     }
 
     /// Parse a phrase against the catalogue and the devices of the house.
@@ -679,6 +698,16 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn stop_is_a_whole_phrase() {
+        let catalogue = catalogue();
+        assert!(catalogue.is_stop("стоп."));
+        assert!(catalogue.is_stop("Хватит, пожалуйста"));
+        assert!(catalogue.is_stop("замолчи"));
+        assert!(!catalogue.is_stop("стоп шторы"));
+        assert!(!catalogue.is_stop("расскажи, когда хватит"));
     }
 
     #[test]
