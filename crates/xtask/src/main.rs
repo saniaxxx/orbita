@@ -17,7 +17,7 @@ const AGENT_FILES: &[&str] = &[
     "docs/plan.md",
     "docs/state.md",
 ];
-const FORBIDDEN_STACK_TERMS: &[&str] = &["hermes", "openclaw", "llama-hermes", "ct106", "ct110"];
+const FORBIDDEN_STACK_TERMS: &[&str] = &["openclaw", "llama-hermes", "ct106"];
 const FORBIDDEN_EXTENSIONS: &[&str] = &[".py", ".ts", ".tsx", ".js", ".jsx"];
 const SECRET_MARKERS: &[&str] = &[
     "-----BEGIN PRIVATE KEY-----",

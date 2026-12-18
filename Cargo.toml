@@ -10,6 +10,7 @@ members = [
     "crates/orbita-home",
     "crates/orbita-home-mcp",
     "crates/orbita-voice-agent",
+    "crates/orbita-hermes-bridge",
     "crates/xtask",
     "crates/orbita-intents",
     "crates/orbita-mcp-client",
