@@ -9,8 +9,8 @@ PVE `192.168.250.10` (PVE 9.1.2, i3-7350K, 15 GiB), Tesla P4 8 ГБ на хос�
 | CT | Имя | IP | Роль |
 |---|---|---|---|
 | 111 | `orbita-rust` | `.105` | quasar :31120/:31121, ASR :8006, TTS :9172, adapter :8081, home-MCP :8897, TV :8898, search :8899, DDG :8888 |
-| 113 | `orbita-llm` | `.114` | llama.cpp :8091 (`llama-server.service`, в сети с `--api-key`, ключ `/etc/orbita/llm-key.env`), Nemotron-3.5-Bolt-E4B-Heretic UD-Q8_K_XL, `orbita-voice-agent` :8083, P4 |
-| 110 | `orbita-hermes` | `.115` | Hermes Agent v1.0.7 (`hermes-gateway.service`, `~/.hermes`), `orbita-hermes-bridge` :8082; ядро колонки с 18.12 (D-42), voice agent — запасной |
+| 113 | `orbita-llm` | `.114` | llama.cpp :8091 (`llama-server.service`, в сети с `--api-key`, ключ `/etc/orbita/llm-key.env`), Nemotron-3.5-Bolt-E4B-Heretic UD-Q8_K_XL, P4 |
+| 110 | `orbita-hermes` | `.115` | Hermes Agent v1.0.7 (`hermes-gateway.service`, `~/.hermes`), `orbita-hermes-bridge` :8082; ядро колонки с 18.12 (D-42) |
 | 103 | `nginxproxymanager` | `.149` | TLS/SNI и reverse proxy доменов станции |
 
 Станция — `.112`; Wiren Board — `.110`; TCL — `.109`; Sber — `.111`.
@@ -23,8 +23,8 @@ PVE `192.168.250.10` (PVE 9.1.2, i3-7350K, 15 GiB), Tesla P4 8 ГБ на хос�
 ```text
 станция .112 → NPM .149 → Rust-quasar .105:31120
   → orbita-station-adapter .105:8081
-  → orbita-voice-agent .114:8083
-  → llama.cpp .114:8091 (Nemotron UD-Q8_K_XL, P4, только localhost CT113)
+  → orbita-hermes-bridge .115:8082 → Hermes gateway (CT110)
+  → llama.cpp .114:8091 (Nemotron UD-Q8_K_XL, P4, вход по `LLM_API_KEY`)
   → Rust TTS .105:9172 (Ogg Opus 48 кГц) → станция
 ```
 
@@ -44,18 +44,18 @@ PVE `192.168.250.10` (PVE 9.1.2, i3-7350K, 15 GiB), Tesla P4 8 ГБ на хос�
   RAM): Q5 — 5,0 ГБ и 30 tok/s, Q6 — 6,2 ГБ и 26, Q8 — 6,4 ГБ и 26. Перенос
   таблицы в VRAM скорости не даёт: Q5 — 6,9 ГБ и те же 30 tok/s; Q6 влезает
   лишь с 49k (свободно 8 МБ), Q8 — с 1k. Качество ответов не сравнивали.
-- Voice agent: все настройки и системный промпт — в `/etc/orbita/llm.env`;
-  `AGENT_RAW_TEXT=1`, NDJSON `/turn`; `delta`-строки идут по мере генерации.
-  Ответ — до 700 токенов, quasar ждёт его до 60 с (`30-timeout.conf`).
-- История — весь день, пока влезает в контекст; заполнение пишется в журнал
-  агента (`turn finished … context_used=`). Проверка 14.12.2026 (запросы к
-  агенту, без станции): 126 реплик — 5,2k токенов, первый токен не дольше
-  0,6 с, имя и цвет из первой реплики названы верно. Сказка — 8 предложений
-  за 7,4 с, без смайликов.
+- Hermes: установка и настройки — `deploy/hermes/README.md`, промпт —
+  `deploy/hermes/SOUL.md`. Из инструментов только MCP `search`. Адаптер шлёт
+  сырой текст (`AGENT_RAW_TEXT=1`), мост отдаёт NDJSON `/turn` по мере
+  генерации; quasar ждёт ответ до 60 с (`30-timeout.conf`).
+- Контекст: новый разговор после 4 ч тишины (`SESSION_IDLE_SECS=14400`);
+  внутри Hermes сжимает середину разговора на 25% контекста (~16 тыс.
+  токенов). Ежедневного сброса нет. Замер 18.12.2026 (запросы к мосту, не
+  голосом): разговор 0,8–1,3 с, первый ход после старта 2,2 с, поиск ~8 с.
 - Кеш llama.cpp (prompt cache слота) переиспользует статический префикс
   системного промта: повторный ход с тем же префиксом даёт TTFT ~0,1 с.
-  После старта `ExecStartPost` прогревает граф и системный промпт: первая
-  фраза получает первый токен за 0,12 с.
+  После старта `ExecStartPost` прогревает граф; промпт Hermes (~800
+  токенов) читается на первом ходе, около 1 с.
 - `STREAM_REPLIES=true`: адаптер режет ответ по любому знаку препинания,
   как только в части набралось `STREAM_MIN_CHARS` (25, env); quasar
   синтезирует части в **один** TTS-поток и шлёт **один** `AliceResponse`
@@ -65,11 +65,9 @@ PVE `192.168.250.10` (PVE 9.1.2, i3-7350K, 15 GiB), Tesla P4 8 ГБ на хос�
   после закрытия потока — один `AliceResponse` сохранён.
   Замер: первый кусок 2,57 с (было 7,1 с при резке по точке).
 - llama-server — systemd `llama-server.service` в CT113, старт с прогревом
-  ~72 с. Слушает только `127.0.0.1:8091` внутри CT113; voice-agent ходит
-  локально. Работает круглосуточно, после перезагрузки поднимается сам.
-- Сброс памяти — `agent-reset.timer` (раз в минуту сверяется с
-  `AGENT_RESET_AT`, сейчас 04:00 МСК): перезапуск агента и прогрев промпта.
-  Вручную — `agent-reset --now` с переменными из `llm.env`.
+  ~72 с. Слушает сеть (`0.0.0.0:8091`) с `--api-key`: ключ в
+  `/etc/orbita/llm-key.env` (0600), его же знает Hermes. Работает
+  круглосуточно, после перезагрузки поднимается сам.
 - `orbita-gpu-idle.service` на хосте PVE: после 3 с простоя форсирует P8,
   опрос нагрузки — 100 мс. Замер 14.12.2026 с загруженной моделью: 24–26 →
   7,5–7,8 Вт, первый токен 0,12 → 0,19–0,22 с, decode не изменился. После
@@ -88,8 +86,8 @@ PVE `192.168.250.10` (PVE 9.1.2, i3-7350K, 15 GiB), Tesla P4 8 ГБ на хос�
 2. один разбор `commands.json`: громкость станции, ТВ (TV MCP), NAS, свет,
    шторы, дверь (home-MCP)
    («стоп/хватит/замолчи» целиком — молчаливый ответ раньше всех правил);
-3. остальное — voice agent; погоду, курс, новости, цены он ищет сам
-   инструментом `search` («Сейчас поищу.», «Ещё ищу.»).
+3. остальное — Hermes; погоду, курс, новости, цены он ищет сам
+   инструментом `search`.
 
 Свет, шторы, ТВ и NAS не попадают в LLM только из-за формулировки.
 Fast paths не печатают техническое состояние в речь; подробности — в journal.
@@ -129,21 +127,20 @@ Telegram (`TELEGRAM_BOT_TOKEN`). Доставка at-most-once.
 
 - `orbita-ddg-search` — DuckDuckGo HTML, SearXNG-совместимый JSON `:8888`,
   кэш 300 с, rate limit 20/мин.
-- `orbita-mcp-search` — MCP `search` на `:8899`; вызывает его voice agent на
-  CT113 (`AGENT_SEARCH_*` в `llm.env`, токен в `/etc/orbita/agent-mcp.env`).
-- К погоде без названного места агент добавляет «Кострома»; ответ
-  формулирует модель по первым 2500 символам результатов.
-- При частых запросах DDG выдаёт проверку на бота (503); агент тогда
+- `orbita-mcp-search` — MCP `search` на `:8899`; вызывает его Hermes на CT110
+  (токен `SEARCH_MCP_TOKEN` в `/root/.hermes/.env`). Город по умолчанию —
+  Кострома, сказано в `SOUL.md`.
+- При частых запросах DDG выдаёт проверку на бота (503); Hermes тогда
   отвечает, что не нашёл.
 
-## 6. Агент и модель
+## 6. Ядро
 
-- `orbita-voice-agent`: Rust, OpenAI-совместимый backend, короткий промпт,
-  `measure` и `serve` (стриминговый NDJSON `/turn`, `/health`).
-- `enable_thinking=false` через `chat_template_kwargs`; без этого Qwen тратил
-  весь `max_tokens` на reasoning.
-- `AGENT_RAW_TEXT=1` убирает служебную инструкцию/время адаптера из вопроса.
-- llama.cpp UI/API доступны только внутри CT113 (`127.0.0.1:8091`).
+- Hermes Agent v1.0.7 в CT110 и `orbita-hermes-bridge` (Rust, `:8082`): мост
+  держит одно соединение со шлюзом (`hermes gateway attach` — процесс Python,
+  ~1 с) и сессию Hermes на ключ разговора; `prompt.cancel`, когда колонку
+  перебили.
+- `enable_thinking` выключен: `reasoning: none` в сессии моста.
+- Rust voice agent удалён 18.12.2026 (D-42), вернуть — из git-истории.
 
 ## 7. Репозиторий
 
@@ -179,8 +176,8 @@ cargo run -p xtask -- gates
 только запуск сервисов и деплой.
 
 ```sh
-scripts/build-linux.sh              # quasar, adapter, voice agent -> dist/linux
-scripts/deploy.sh quasar|adapter|agent|tv|asr|all
+scripts/build-linux.sh              # quasar, adapter, hermes bridge -> dist/linux
+scripts/deploy.sh quasar|adapter|bridge|tv|asr|all
 scripts/deploy.sh gpu-idle          # хост PVE
 ```
 
@@ -192,12 +189,12 @@ scripts/deploy.sh gpu-idle          # хост PVE
 
 ```sh
 ssh root@192.168.250.10 'pct exec 111 -- curl -sS http://127.0.0.1:8081/health'
-ssh root@192.168.250.10 'pct exec 113 -- curl -sS http://127.0.0.1:8083/health'
-ssh root@192.168.250.10 'pct exec 113 -- curl -sS http://127.0.0.1:8091/v1/models'
+ssh root@192.168.250.10 'pct exec 110 -- curl -sS http://127.0.0.1:8082/health'
+ssh root@192.168.250.10 'pct exec 113 -- curl -sS http://127.0.0.1:8091/health'
 ```
 
 На хосте хранится только UD-Q8_K_XL. Смена модели: скачать GGUF в
 `/srv/models` на PVE, сверить SHA-256, указать `LLM_MODEL_FILE` в
-`/etc/orbita/llm.env` на CT113 и перезапустить `llama-server` и
-`orbita-voice-agent`. Прежний quasar —
+`/etc/orbita/llm.env` на CT113, перезапустить `llama-server` и поменять
+`model.default` у Hermes. Прежний quasar —
 `/usr/local/bin/orbita-quasar.bak-20261210` на CT111.

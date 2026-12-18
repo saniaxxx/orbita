@@ -1817,22 +1817,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "orbita-voice-agent"
-version = "1.0.0"
-dependencies = [
- "anyhow",
- "axum",
- "futures-util",
- "orbita-core",
- "orbita-mcp-client",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "ort"
 version = "2.0.0-rc.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"

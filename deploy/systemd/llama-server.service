@@ -17,8 +17,6 @@ ExecStart=/opt/llama/llama-b12977/llama-server -m /root/models/${LLM_MODEL_FILE}
 # The first request after a start is slow (graph warm-up); spend it here, not
 # on the first phrase. curl retries while the model is loading (503).
 ExecStartPost=-/bin/curl -sS -f -o /dev/null --max-time 60 --retry 90 --retry-delay 1 --retry-connrefused --retry-max-time 120 -H "Content-Type: application/json" -H "Authorization: Bearer ${LLM_API_KEY}" -d '{"messages":[{"role":"user","content":"ping"}],"max_tokens":8,"chat_template_kwargs":{"enable_thinking":false}}' http://127.0.0.1:8091/v1/chat/completions
-# Then cache the agent's system prompt, so the first phrase is warm too.
-ExecStartPost=-/usr/local/bin/orbita-voice-agent measure --text Привет
 TimeoutStartSec=200
 Restart=on-failure
 RestartSec=5

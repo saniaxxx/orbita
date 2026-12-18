@@ -1,8 +1,8 @@
 # План развития orbita
 
-**Статус:** 14.12.2026. Архитектура — `docs/spec.md`, факты — `docs/state.md`.
+**Статус:** 18.12.2026. Архитектура — `docs/spec.md`, факты — `docs/state.md`.
 
-Ядро — Rust `orbita-voice-agent` + Nemotron-3.5-Bolt-E4B-Heretic (llama.cpp UD-Q8_K_XL) на P4, CT113 `orbita-llm`.
+Ядро — Hermes (CT110, `orbita-hermes-bridge`) + Nemotron-3.5-Bolt-E4B-Heretic (llama.cpp UD-Q8_K_XL) на P4, CT113 `orbita-llm`.
 Станция, Wyoming, Telegram, mobile и web — интерфейсы; детерминированные
 команды идут мимо LLM.
 
@@ -22,7 +22,7 @@
 - Rust ASR GigaAM-v4 + TEN VAD и Rust TTS Piper.
 - Adapter: справочник команд `commands.json` вместо intent-модели, executors,
   нативный планировщик, поиск, NAS, дом, ТВ, шторы.
-- Voice agent на Rust; ядро в llama.cpp (CT113): 13.12.2026 Nanbeige4.3-3B
+- Ядро — Hermes с 18.12.2026 (Rust voice agent удалён); модель в llama.cpp (CT113): 13.12.2026 Nanbeige4.3-3B
   Q8_0 (~20 tok/s), с 14.12.2026 Nemotron-3.5-Bolt-E4B-Heretic UD-Q8_K_XL
   (~26 tok/s decode, контекст 65536, prompt cache, прогрев при старте),
   systemd `llama-server.service`; Strata и CT112 удалены.
@@ -60,15 +60,15 @@
 
 ### Фаза 3. Каналы и эксплуатация
 
-- Telegram/mobile/web как адаптеры voice agent; Wyoming-спутник.
+- Telegram/mobile/web как адаптеры ядра; Wyoming-спутник.
 - Health с проверкой зависимостей; логи без приватного текста.
 
 **Gate:** второй канал не ломает голос; деплой воспроизводим из репозитория.
 
 ## Rollback
 
-- Voice agent — остановить `orbita-voice-agent`, вернуть прежний
-  `AGENT_URL` в drop-in и перезапустить адаптер.
+- Ядро — Rust voice agent вернуть из git-истории (до D-42), поставить на
+  CT113 и указать его в `AGENT_URL` адаптера.
 - LLM в CT113 — скачать нужный GGUF, указать его в `/etc/orbita/llm.env`
   и перезапустить юниты; шаги — `docs/state.md` §9.
 - Поиск — снять drop-in DDG и вернуть прежний upstream.

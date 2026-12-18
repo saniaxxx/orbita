@@ -9,7 +9,6 @@ members = [
     "crates/orbita-station-sim",
     "crates/orbita-home",
     "crates/orbita-home-mcp",
-    "crates/orbita-voice-agent",
     "crates/orbita-hermes-bridge",
     "crates/xtask",
     "crates/orbita-intents",

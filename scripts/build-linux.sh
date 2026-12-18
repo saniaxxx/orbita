@@ -33,7 +33,7 @@ export RUSTFLAGS="-C link-arg=-L$cross_lib -C link-arg=-l:libstdc++.so.6 -C link
 
 packages=("$@")
 if [ ${#packages[@]} -eq 0 ]; then
-  packages=(orbita-quasar orbita-station-adapter orbita-voice-agent)
+  packages=(orbita-quasar orbita-station-adapter orbita-hermes-bridge)
 fi
 
 args=()

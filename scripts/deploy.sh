@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install a locally built Linux binary into its container and restart the unit.
 #
-#   scripts/deploy.sh quasar|adapter|agent|tv|asr|all
+#   scripts/deploy.sh quasar|adapter|bridge|tv|asr|all
 #   scripts/deploy.sh gpu-idle    # on the PVE host itself, not part of `all`
 #   scripts/deploy.sh home-config # home.json + commands.json, restarts home-MCP and adapter
 #
@@ -17,13 +17,13 @@ targets=()
 case "$what" in
   quasar)  targets=("quasar") ;;
   adapter) targets=("adapter") ;;
-  agent)   targets=("agent") ;;
+  bridge)  targets=("bridge") ;;
   tv)      targets=("tv") ;;
   asr)     targets=("asr") ;;
   gpu-idle) targets=("gpu-idle") ;;
   home-config) targets=("home-config") ;;
-  all)     targets=("quasar" "adapter" "agent" "tv" "asr") ;;
-  *) echo "usage: $0 quasar|adapter|agent|tv|asr|gpu-idle|home-config|all" >&2; exit 2 ;;
+  all)     targets=("quasar" "adapter" "bridge" "tv" "asr") ;;
+  *) echo "usage: $0 quasar|adapter|bridge|tv|asr|gpu-idle|home-config|all" >&2; exit 2 ;;
 esac
 
 deploy_one() {
@@ -86,9 +86,9 @@ for target in "${targets[@]}"; do
       deploy_one adapter 111 orbita-station-adapter /usr/local/bin/orbita-station-adapter \
         orbita-station-adapter.service http://127.0.0.1:8081/health
       ;;
-    agent)
-      deploy_one agent 113 orbita-voice-agent /usr/local/bin/orbita-voice-agent \
-        orbita-voice-agent.service http://127.0.0.1:8083/health
+    bridge)
+      deploy_one bridge 110 orbita-hermes-bridge /usr/local/bin/orbita-hermes-bridge \
+        orbita-hermes-bridge.service http://127.0.0.1:8082/health
       ;;
     tv)
       deploy_one tv 111 orbita-tv /usr/local/bin/orbita-tv \

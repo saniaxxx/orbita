@@ -1,9 +1,0 @@
-[Unit]
-Description=Check every minute whether it is time to reset the conversation
-
-[Timer]
-OnCalendar=*:0/1
-AccuracySec=1s
-
-[Install]
-WantedBy=timers.target
