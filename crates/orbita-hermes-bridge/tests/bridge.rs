@@ -40,6 +40,9 @@ struct FakeConfig {
     delta_delay: Duration,
     /// Reject the first `session.resume` so the bridge falls back to create.
     fail_first_resume: bool,
+    /// Close the socket right after `message.complete`: the connection the
+    /// bridge keeps for the next turn is dead.
+    close_after_complete: bool,
 }
 
 impl Default for FakeConfig {
@@ -53,6 +56,7 @@ impl Default for FakeConfig {
             noise_session_id: None,
             delta_delay: Duration::ZERO,
             fail_first_resume: false,
+            close_after_complete: false,
         }
     }
 }
@@ -72,6 +76,7 @@ struct FakeRecords {
     submit_params: Vec<Value>,
     cancel_params: Vec<Value>,
     protocol_header: Option<String>,
+    upgrades: usize,
     active_prompts: AtomicUsize,
     max_active_prompts: AtomicUsize,
 }
@@ -107,6 +112,7 @@ async fn fake_ws_upgrade(
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> impl IntoResponse {
+    state.records.lock().unwrap().upgrades += 1;
     state.records.lock().unwrap().protocol_header = headers
         .get(SEC_WEBSOCKET_PROTOCOL)
         .and_then(|value| value.to_str().ok())
@@ -282,6 +288,9 @@ fn spawn_events(
             Some(&final_text),
             json!({}),
         )));
+        if config.close_after_complete {
+            let _ = out.send(Outgoing::Close);
+        }
     });
 }
 
@@ -497,6 +506,47 @@ async fn second_turn_resumes_the_session_and_other_keys_create() {
     );
     assert_eq!(records.resume_params.len(), 1);
     assert_eq!(records.resume_params[0]["session_id"], "local-test-session");
+}
+
+#[tokio::test]
+async fn turns_share_one_gateway_connection() {
+    let (base, records) = bridge_with_fake(FakeConfig::default()).await;
+    let client = reqwest::Client::new();
+    for (text, key) in [
+        ("один", "station:one"),
+        ("два", "station:one"),
+        ("три", "station:two"),
+    ] {
+        let events = turn(&client, &base, text, key).await;
+        assert_eq!(types(&events), vec!["delta", "delta", "done", "timing"]);
+    }
+    assert_eq!(
+        records.lock().unwrap().upgrades,
+        1,
+        "attach and connect once"
+    );
+}
+
+#[tokio::test]
+async fn a_dead_kept_connection_is_replaced_and_the_turn_retried() {
+    let (base, records) = bridge_with_fake(FakeConfig {
+        close_after_complete: true,
+        ..FakeConfig::default()
+    })
+    .await;
+    let client = reqwest::Client::new();
+    let first = turn(&client, &base, "первый", "station:one").await;
+    assert_eq!(types(&first), vec!["delta", "delta", "done", "timing"]);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let second = turn(&client, &base, "второй", "station:one").await;
+    assert_eq!(types(&second), vec!["delta", "delta", "done", "timing"]);
+    let records = records.lock().unwrap();
+    assert_eq!(records.upgrades, 2);
+    assert_eq!(
+        records.submit_params.len(),
+        2,
+        "the prompt is submitted once per turn"
+    );
 }
 
 #[tokio::test]

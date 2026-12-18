@@ -10,7 +10,7 @@ PVE `192.168.250.10` (PVE 9.1.2, i3-7350K, 15 GiB), Tesla P4 8 ГБ на хос�
 |---|---|---|---|
 | 111 | `orbita-rust` | `.105` | quasar :31120/:31121, ASR :8006, TTS :9172, adapter :8081, home-MCP :8897, TV :8898, search :8899, DDG :8888 |
 | 113 | `orbita-llm` | `.114` | llama.cpp :8091 (`llama-server.service`, в сети с `--api-key`, ключ `/etc/orbita/llm-key.env`), Nemotron-3.5-Bolt-E4B-Heretic UD-Q8_K_XL, `orbita-voice-agent` :8083, P4 |
-| 110 | `orbita-hermes` | `.115` | Hermes Agent v1.0.7 (`hermes-gateway.service`, `~/.hermes`), `orbita-hermes-bridge` :8082; испытание, колонка пока на voice agent |
+| 110 | `orbita-hermes` | `.115` | Hermes Agent v1.0.7 (`hermes-gateway.service`, `~/.hermes`), `orbita-hermes-bridge` :8082; ядро колонки с 18.12 (D-42), voice agent — запасной |
 | 103 | `nginxproxymanager` | `.149` | TLS/SNI и reverse proxy доменов станции |
 
 Станция — `.112`; Wiren Board — `.110`; TCL — `.109`; Sber — `.111`.

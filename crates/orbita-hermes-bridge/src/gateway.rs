@@ -212,6 +212,17 @@ pub struct Gateway {
     turn_lock: Mutex<()>,
     /// `session_key -> Hermes session_id`, checked before creating a session.
     sessions: Mutex<HashMap<String, String>>,
+    /// The gateway connection kept between turns: `hermes gateway attach`
+    /// starts a Python process (~1 s), so it runs only when there is none.
+    socket: Mutex<Option<GatewaySocket>>,
+}
+
+/// Where a turn on a connection stopped: before `prompt.submit` a dead kept
+/// connection is replaced and the turn retried; after it, never (the prompt
+/// may already be running).
+struct TurnFailure {
+    error: BridgeError,
+    submitted: bool,
 }
 
 impl Gateway {
@@ -221,6 +232,7 @@ impl Gateway {
             attacher,
             turn_lock: Mutex::new(()),
             sessions: Mutex::new(HashMap::new()),
+            socket: Mutex::new(None),
         }
     }
 
@@ -238,22 +250,65 @@ impl Gateway {
     ) -> Result<(), BridgeError> {
         let _turn = self.turn_lock.lock().await;
 
+        let kept = self.socket.lock().await.take();
+        let reused = kept.is_some();
+        let mut socket = match kept {
+            Some(socket) => socket,
+            None => self.open(events).await?,
+        };
+        let mut outcome = self.turn_on(&mut socket, &text, &session_key, events).await;
+        if let Err(TurnFailure {
+            error: BridgeError::Gateway(error),
+            submitted: false,
+        }) = &outcome
+            && reused
+        {
+            tracing::info!(%error, "kept gateway connection failed; reconnecting");
+            socket = self.open(events).await?;
+            outcome = self.turn_on(&mut socket, &text, &session_key, events).await;
+        }
+        match outcome {
+            Ok(()) => {
+                *self.socket.lock().await = Some(socket);
+                Ok(())
+            }
+            // A cancelled or failed turn may leave frames of its prompt on
+            // the connection: it is dropped, the next turn opens a new one.
+            Err(failure) => Err(failure.error),
+        }
+    }
+
+    /// Attach and open a gateway WebSocket.
+    async fn open(&self, events: &mpsc::Sender<TurnEvent>) -> Result<GatewaySocket, BridgeError> {
         let info = tokio::select! {
             biased;
             _ = events.closed() => return Err(BridgeError::Cancelled),
             result = self.attacher.attach() => result?,
         };
-        let mut socket = tokio::select! {
+        tokio::select! {
             biased;
-            _ = events.closed() => return Err(BridgeError::Cancelled),
-            result = self.connect(&info) => result?,
-        };
+            _ = events.closed() => Err(BridgeError::Cancelled),
+            result = self.connect(&info) => result,
+        }
+    }
 
-        let mut session_id = self.sessions.lock().await.get(&session_key).cloned();
+    /// One turn on an open connection.
+    async fn turn_on(
+        &self,
+        socket: &mut GatewaySocket,
+        text: &str,
+        session_key: &str,
+        events: &mpsc::Sender<TurnEvent>,
+    ) -> Result<(), TurnFailure> {
+        let before = |error: BridgeError| TurnFailure {
+            error,
+            submitted: false,
+        };
+        let mut session_id = self.sessions.lock().await.get(session_key).cloned();
         if let Some(existing) = session_id.clone() {
             match self
                 .rpc(
-                    &mut socket,
+                    socket,
                     "session.resume",
                     json!({"session_id": existing}),
                     events,
@@ -261,7 +316,12 @@ impl Gateway {
                 .await
             {
                 Ok(_) => {}
-                Err(BridgeError::Cancelled) => return Err(BridgeError::Cancelled),
+                Err(BridgeError::Cancelled) => return Err(before(BridgeError::Cancelled)),
+                // A dead connection fails here too: report it, so a kept
+                // connection is replaced instead of losing the session.
+                Err(error @ BridgeError::Gateway(_)) if is_transport(&error) => {
+                    return Err(before(error));
+                }
                 Err(_) => session_id = None,
             }
         }
@@ -271,7 +331,7 @@ impl Gateway {
             None => {
                 let created = self
                     .rpc(
-                        &mut socket,
+                        socket,
                         "session.create",
                         json!({
                             "request_id": Uuid::new_v4().simple().to_string(),
@@ -286,7 +346,8 @@ impl Gateway {
                         }),
                         events,
                     )
-                    .await?;
+                    .await
+                    .map_err(before)?;
                 let created_id = created
                     .get("session_id")
                     .and_then(Value::as_str)
@@ -297,12 +358,16 @@ impl Gateway {
                             .and_then(Value::as_str)
                     })
                     .filter(|session_id| !session_id.is_empty())
-                    .ok_or_else(|| BridgeError::gateway("session.create returned no session_id"))?
+                    .ok_or_else(|| {
+                        before(BridgeError::gateway(
+                            "session.create returned no session_id",
+                        ))
+                    })?
                     .to_owned();
                 self.sessions
                     .lock()
                     .await
-                    .insert(session_key, created_id.clone());
+                    .insert(session_key.to_owned(), created_id.clone());
                 created_id
             }
         };
@@ -310,7 +375,7 @@ impl Gateway {
         let submission_id = Uuid::new_v4().simple().to_string();
         let receipt = self
             .rpc(
-                &mut socket,
+                socket,
                 "prompt.submit",
                 json!({
                     "session_id": session_id,
@@ -319,18 +384,22 @@ impl Gateway {
                 }),
                 events,
             )
-            .await?;
+            .await
+            .map_err(before)?;
         let admission_id = receipt
             .get("admission_id")
             .and_then(Value::as_str)
             .map(str::to_owned);
 
-        let outcome = self.stream_reply(&mut socket, &session_id, events).await;
+        let outcome = self.stream_reply(socket, &session_id, events).await;
         if matches!(outcome, Err(BridgeError::Cancelled)) {
-            self.cancel_best_effort(&mut socket, &session_id, admission_id.as_deref())
+            self.cancel_best_effort(socket, &session_id, admission_id.as_deref())
                 .await;
         }
-        outcome
+        outcome.map_err(|error| TurnFailure {
+            error,
+            submitted: true,
+        })
     }
 
     async fn connect(&self, info: &GatewayInfo) -> Result<GatewaySocket, BridgeError> {
@@ -542,6 +611,19 @@ impl Gateway {
             socket.send(Message::text(frame.to_string())),
         )
         .await;
+    }
+}
+
+/// The connection itself failed (closed, reset, timed out), not the request.
+fn is_transport(error: &BridgeError) -> bool {
+    match error {
+        BridgeError::Gateway(message) => {
+            message.starts_with("sending ")
+                || message.contains("closed the WebSocket")
+                || message.contains("WebSocket error")
+                || message.contains("read timed out")
+        }
+        BridgeError::Cancelled => false,
     }
 }
 
